@@ -1,0 +1,1504 @@
+package com.freeslot.app.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.EventNote
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.OpenInBrowser
+import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.SettingsApplications
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.freeslot.app.data.ManualEventEntity
+import com.freeslot.app.data.OverrideRuleEntity
+import com.freeslot.app.engine.LiveState
+import com.freeslot.app.engine.LocalDayItem
+import com.freeslot.app.engine.LocalSourceType
+import com.freeslot.app.engine.OverrideEffect
+import com.freeslot.app.engine.SanitizedBlock
+import com.freeslot.app.engine.ScheduleSanitizerEngine
+import com.freeslot.app.engine.SlotStatus
+import com.freeslot.app.sync.KeepAliveHelper
+import java.text.SimpleDateFormat
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Date
+import java.util.Locale
+
+private enum class MainTab(val label: String) {
+    OVERVIEW("概览"),
+    MANAGE("手动/覆盖"),
+    CALENDARS("日历源"),
+    SYNC("同步"),
+}
+
+private val DOW_CN = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FreeSlotAppScreen(
+    state: FreeSlotUiState,
+    viewModel: FreeSlotViewModel,
+    onRequestCalendarPermission: () -> Unit,
+    onLaunchQrScanner: () -> Unit,
+) {
+    var activeTab by remember { mutableStateOf(MainTab.OVERVIEW) }
+    var showManualDialog by remember { mutableStateOf(false) }
+    var editingManual by remember { mutableStateOf<ManualEventEntity?>(null) }
+    var showOverrideDialog by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(state.snackMessage) {
+        val msg = state.snackMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.consumeSnack()
+        }
+    }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("空隙 · FreeSlot", fontWeight = FontWeight.Bold)
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = RoundedCornerShape(999.dp),
+                        ) {
+                            Text(
+                                text = "本地脱敏",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                },
+                actions = {
+                    IconButton(
+                        onClick = { viewModel.triggerSync("顶栏手动同步") },
+                        enabled = !state.isSyncing,
+                    ) {
+                        if (state.isSyncing) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Rounded.Sync, contentDescription = "立即同步")
+                        }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                ),
+            )
+        },
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = activeTab == MainTab.OVERVIEW,
+                    onClick = { activeTab = MainTab.OVERVIEW },
+                    icon = { Icon(Icons.Rounded.Schedule, contentDescription = null) },
+                    label = { Text(MainTab.OVERVIEW.label) },
+                )
+                NavigationBarItem(
+                    selected = activeTab == MainTab.MANAGE,
+                    onClick = { activeTab = MainTab.MANAGE },
+                    icon = { Icon(Icons.AutoMirrored.Rounded.EventNote, contentDescription = null) },
+                    label = { Text(MainTab.MANAGE.label) },
+                )
+                NavigationBarItem(
+                    selected = activeTab == MainTab.CALENDARS,
+                    onClick = { activeTab = MainTab.CALENDARS },
+                    icon = { Icon(Icons.Rounded.CalendarMonth, contentDescription = null) },
+                    label = { Text(MainTab.CALENDARS.label) },
+                )
+                NavigationBarItem(
+                    selected = activeTab == MainTab.SYNC,
+                    onClick = { activeTab = MainTab.SYNC },
+                    icon = { Icon(Icons.Rounded.CloudSync, contentDescription = null) },
+                    label = { Text(MainTab.SYNC.label) },
+                )
+            }
+        },
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+        ) {
+            when (activeTab) {
+                MainTab.OVERVIEW -> OverviewTab(
+                    state = state,
+                    onSelectDate = { viewModel.selectDate(it) },
+                    onToggleSanitized = { viewModel.setShowSanitizedPreview(it) },
+                    onQuickOverride = { mins, eff, lbl -> viewModel.applyQuickOverrideNow(mins, eff, lbl) },
+                    onOverrideCalendarItem = { item, eff -> viewModel.overrideCalendarItem(item, eff) },
+                    onIgnoreCalendarItem = { item -> viewModel.ignoreCalendarEvent(item) },
+                    onDeleteOverride = { viewModel.deleteOverrideRule(it) },
+                    onSyncNow = { viewModel.triggerSync("概览一键同步") },
+                    onGoToSyncTab = { activeTab = MainTab.SYNC },
+                    onGoToCalendarsTab = { activeTab = MainTab.CALENDARS },
+                )
+                MainTab.MANAGE -> ManageTab(
+                    state = state,
+                    onAddManual = {
+                        editingManual = null
+                        showManualDialog = true
+                    },
+                    onEditManual = {
+                        editingManual = it
+                        showManualDialog = true
+                    },
+                    onToggleManual = { id, en -> viewModel.toggleManualEvent(id, en) },
+                    onDeleteManual = { viewModel.deleteManualEvent(it) },
+                    onAddOverride = { showOverrideDialog = true },
+                    onDeleteOverride = { viewModel.deleteOverrideRule(it) },
+                )
+                MainTab.CALENDARS -> CalendarsTab(
+                    state = state,
+                    onRequestPermission = onRequestCalendarPermission,
+                    onRefreshCalendars = { viewModel.refreshCalendars() },
+                    onToggleCalendar = { viewModel.toggleCalendarSelection(it) },
+                    onUpdateFilters = { w, aS, aE, allDay, longEv, maxHrs, free, dec ->
+                        viewModel.updateFilters(w, aS, aE, allDay, longEv, maxHrs, free, dec)
+                    },
+                    onUnignoreEvent = { viewModel.unignoreCalendarEvent(it) },
+                )
+                MainTab.SYNC -> SyncTab(
+                    state = state,
+                    onScanQr = onLaunchQrScanner,
+                    onParseBindUri = { viewModel.handleBindInput(it) },
+                    onSaveConnection = { ep, tok, pg -> viewModel.saveConnection(ep, tok, pg, false) },
+                    onTestConnection = { ep, tok -> viewModel.testConnection(ep, tok) },
+                    onSyncNow = { viewModel.triggerSync("设置页立即同步") },
+                    onUpdateAutoSync = { en, iv -> viewModel.updateAutoSync(en, iv) },
+                    onRearmSchedule = { viewModel.rearmBackgroundSchedule() },
+                    onRefreshKeepAlive = { viewModel.refreshKeepAliveStatus() },
+                    onCopyFeedback = { viewModel.showSnack(it) },
+                )
+            }
+        }
+    }
+
+    if (showManualDialog) {
+        ManualEventDialog(
+            editing = editingManual,
+            defaultDate = state.selectedDate,
+            onDismiss = { showManualDialog = false },
+            onSave = { id, title, date, mask, start, end, status ->
+                viewModel.saveManualEvent(id, title, date, mask, start, end, status)
+                showManualDialog = false
+            },
+        )
+    }
+
+    if (showOverrideDialog) {
+        OverrideRuleDialog(
+            defaultDate = state.selectedDate,
+            onDismiss = { showOverrideDialog = false },
+            onSave = { date, start, end, eff, lbl ->
+                viewModel.saveOverrideRule(date, start, end, eff, lbl)
+                showOverrideDialog = false
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun OverviewTab(
+    state: FreeSlotUiState,
+    onSelectDate: (LocalDate) -> Unit,
+    onToggleSanitized: (Boolean) -> Unit,
+    onQuickOverride: (Int, OverrideEffect, String) -> Unit,
+    onOverrideCalendarItem: (LocalDayItem, OverrideEffect) -> Unit,
+    onIgnoreCalendarItem: (LocalDayItem) -> Unit,
+    onDeleteOverride: (Long) -> Unit,
+    onSyncNow: () -> Unit,
+    onGoToSyncTab: () -> Unit,
+    onGoToCalendarsTab: () -> Unit,
+) {
+    val today = remember { LocalDate.now() }
+    val windowDays = remember(state.settings.windowDays) {
+        (0 until state.settings.windowDays).map { today.plusDays(it.toLong()) }
+    }
+    val blocksByDate = remember(state.payload) {
+        state.payload?.blocks?.groupBy { it.date }.orEmpty()
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        // 1. Live Status Hero Card
+        item(key = "hero_live") {
+            val accent = when (state.liveStatus.state) {
+                LiveState.FREE -> FreeSlotColors.Emerald
+                LiveState.BUSY -> FreeSlotColors.Rose
+                LiveState.TENTATIVE -> FreeSlotColors.Amber
+                LiveState.REST -> FreeSlotColors.Slate
+            }
+            Card(
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+            ) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(accent.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(12.dp)
+                                        .clip(CircleShape)
+                                        .background(accent)
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = state.liveStatus.headline,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = state.liveStatus.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val syncText = when {
+                            !state.settings.isBound -> "尚未绑定同步服务端"
+                            state.settings.lastSyncError.isNotBlank() -> "上次失败：${state.settings.lastSyncError}"
+                            state.settings.lastSyncedAtMs > 0L -> {
+                                val t = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
+                                    .format(Date(state.settings.lastSyncedAtMs))
+                                "已同步 ${state.settings.lastSyncedBlockCount} 段 · $t"
+                            }
+                            else -> "已绑定，等待首次同步"
+                        }
+                        Text(
+                            text = syncText,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (state.settings.lastSyncError.isNotBlank()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        if (state.settings.isBound) {
+                            FilledTonalButton(
+                                onClick = onSyncNow,
+                                enabled = !state.isSyncing,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            ) {
+                                Text(if (state.isSyncing) "同步中…" else "立即同步")
+                            }
+                        } else {
+                            Button(
+                                onClick = onGoToSyncTab,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            ) {
+                                Text("去扫码绑定")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Onboarding banner if calendar permission not granted
+        if (!state.hasCalendarPermission) {
+            item(key = "perm_banner") {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("开启系统日历自动读取", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "仅在本地计算忙闲时段，日历标题与详情绝不离开手机",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                            )
+                        }
+                        TextButton(onClick = onGoToCalendarsTab) { Text("去开启") }
+                    }
+                }
+            }
+        }
+
+        // 3. Quick Override Pills
+        item(key = "quick_pills") {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("此刻一键临时覆盖（立刻同步）", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        QuickPill("忙 1h", FreeSlotColors.Rose) {
+                            onQuickOverride(60, OverrideEffect.FORCE_BUSY, "临时忙碌 1 小时")
+                        }
+                        QuickPill("忙 2h", FreeSlotColors.Rose) {
+                            onQuickOverride(120, OverrideEffect.FORCE_BUSY, "临时忙碌 2 小时")
+                        }
+                        QuickPill("轻忙 1h", FreeSlotColors.Amber) {
+                            onQuickOverride(60, OverrideEffect.FORCE_TENTATIVE, "临时轻忙 1 小时")
+                        }
+                        QuickPill("闲 1h", FreeSlotColors.Emerald) {
+                            onQuickOverride(60, OverrideEffect.FORCE_FREE, "临时空闲 1 小时")
+                        }
+                        QuickPill("闲 2h", FreeSlotColors.Emerald) {
+                            onQuickOverride(120, OverrideEffect.FORCE_FREE, "临时空闲 2 小时")
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. 14-day Date Picker Strip + Mode Toggle
+        item(key = "day_strip") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(windowDays, key = { "day_${it}" }) { d ->
+                        val dateStr = d.format(DateTimeFormatter.ISO_LOCAL_DATE)
+                        val isSel = d == state.selectedDate
+                        val isToday = d == today
+                        val dayBlocks = blocksByDate[dateStr].orEmpty()
+                        val hasBusy = dayBlocks.any { it.status == SlotStatus.BUSY.wireValue }
+                        val hasTent = dayBlocks.any { it.status == SlotStatus.TENTATIVE.wireValue }
+                        val bg = if (isSel) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.surface
+                        val fg = if (isSel) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSurface
+
+                        Column(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(bg)
+                                .clickable { onSelectDate(d) }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Text(
+                                text = if (isToday) "今天" else DOW_CN[d.dayOfWeek.value - 1],
+                                style = MaterialTheme.typography.labelSmall,
+                                color = fg.copy(alpha = 0.72f),
+                            )
+                            Text(
+                                text = "${d.monthValue}/${d.dayOfMonth}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = fg,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                if (hasBusy) Box(Modifier.size(5.dp).clip(CircleShape).background(FreeSlotColors.Rose))
+                                if (hasTent) Box(Modifier.size(5.dp).clip(CircleShape).background(FreeSlotColors.Amber))
+                                if (!hasBusy && !hasTent) Box(Modifier.size(5.dp).clip(CircleShape).background(FreeSlotColors.Emerald))
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = !state.showSanitizedPreview,
+                            onClick = { onToggleSanitized(false) },
+                            label = { Text("本地完整视图") },
+                        )
+                        FilterChip(
+                            selected = state.showSanitizedPreview,
+                            onClick = { onToggleSanitized(true) },
+                            leadingIcon = { Icon(Icons.Rounded.Shield, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text("脱敏上传预览") },
+                        )
+                    }
+                    Text(
+                        text = state.selectedDate.format(DateTimeFormatter.ISO_LOCAL_DATE),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        // 5. Day items (Local detail OR Sanitized preview)
+        if (!state.showSanitizedPreview) {
+            if (state.filteredLongEventCount > 0) {
+                item(key = "long_filtered_notice") {
+                    Surface(
+                        onClick = onGoToCalendarsTab,
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "已自动忽略 ${state.filteredLongEventCount} 条持续 ≥${state.settings.maxEventDurationHours} 小时的跨天背景日程（点击前往「日历源」可调整阈值）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                }
+            }
+            if (state.localDayItems.isEmpty()) {
+                item(key = "local_empty") {
+                    EmptyCard("当天暂无日程安排", "活跃时段内网页端将显示为空闲。")
+                }
+            } else {
+                items(state.localDayItems, key = { "local_${it.uniqueKey}" }) { item ->
+                    LocalDayItemCard(
+                        item = item,
+                        onMarkFree = { onOverrideCalendarItem(item, OverrideEffect.FORCE_FREE) },
+                        onMarkTentative = { onOverrideCalendarItem(item, OverrideEffect.FORCE_TENTATIVE) },
+                        onIgnoreForever = { onIgnoreCalendarItem(item) },
+                        onDeleteOverride = { onDeleteOverride(item.sourceId) },
+                    )
+                }
+            }
+        } else {
+            item(key = "san_notice") {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "以下为当天实际上传到服务器的全部脱敏时间块：零标题、零地点、零备注，重叠已合并。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
+            if (state.sanitizedDayBlocks.isEmpty()) {
+                item(key = "san_empty") {
+                    EmptyCard("当天无忙碌/轻忙块", "上传数据为空列表，网页端在活跃时段内展示为全天空闲。")
+                }
+            } else {
+                items(state.sanitizedDayBlocks, key = { "san_${it.date}_${it.start}_${it.end}_${it.status}" }) { blk ->
+                    SanitizedBlockCard(blk)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickPill(text: String, color: Color, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(999.dp),
+        color = color.copy(alpha = 0.11f),
+        modifier = Modifier.border(1.dp, color.copy(alpha = 0.28f), RoundedCornerShape(999.dp)),
+    ) {
+        Text(
+            text = text,
+            color = color,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+        )
+    }
+}
+
+@Composable
+private fun LocalDayItemCard(
+    item: LocalDayItem,
+    onMarkFree: () -> Unit,
+    onMarkTentative: () -> Unit,
+    onIgnoreForever: () -> Unit,
+    onDeleteOverride: () -> Unit,
+) {
+    val accent = when {
+        item.isForcedFree -> FreeSlotColors.Emerald
+        item.isTentative -> FreeSlotColors.Amber
+        else -> FreeSlotColors.Rose
+    }
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(accent))
+                    Text(
+                        text = "${ScheduleSanitizerEngine.formatMinutes(item.startMin)}–${ScheduleSanitizerEngine.formatMinutes(item.endMin)}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = accent.copy(alpha = 0.12f),
+                ) {
+                    Text(
+                        text = item.statusLabel,
+                        color = accent,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                    )
+                }
+            }
+            Text(text = item.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = item.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (item.sourceType == LocalSourceType.OVERRIDE) {
+                        TextButton(onClick = onDeleteOverride, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                            Text("撤销覆盖", color = MaterialTheme.colorScheme.error)
+                        }
+                    } else {
+                        TextButton(onClick = onMarkFree, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                            Text("改空闲", color = FreeSlotColors.EmeraldDark)
+                        }
+                        if (item.isBusy) {
+                            TextButton(onClick = onMarkTentative, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                Text("改轻忙", color = FreeSlotColors.AmberDark)
+                            }
+                        }
+                        if (item.sourceType == LocalSourceType.CALENDAR && item.sourceId > 0L) {
+                            TextButton(onClick = onIgnoreForever, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                Text("屏蔽", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SanitizedBlockCard(block: SanitizedBlock) {
+    val isTent = block.status == SlotStatus.TENTATIVE.wireValue
+    val accent = if (isTent) FreeSlotColors.Amber else FreeSlotColors.Rose
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = accent.copy(alpha = 0.08f)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "${block.start} – ${block.end}",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
+            Surface(shape = RoundedCornerShape(999.dp), color = accent.copy(alpha = 0.16f)) {
+                Text(
+                    text = if (isTent) "轻忙 · 可沟通" else "忙碌",
+                    color = accent,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ManageTab(
+    state: FreeSlotUiState,
+    onAddManual: () -> Unit,
+    onEditManual: (ManualEventEntity) -> Unit,
+    onToggleManual: (Long, Boolean) -> Unit,
+    onDeleteManual: (Long) -> Unit,
+    onAddOverride: () -> Unit,
+    onDeleteOverride: (Long) -> Unit,
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item(key = "hdr_manual") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text("手动日程（单次 / 每周重复）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("与系统日历合并计算，标题仅本地可见", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                FilledTonalButton(onClick = onAddManual) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("添加")
+                }
+            }
+        }
+
+        if (state.manualEvents.isEmpty()) {
+            item(key = "man_empty") {
+                EmptyCard("暂无手动日程", "可添加固定作息、每周重复安排或单次行程。")
+            }
+        } else {
+            items(state.manualEvents, key = { "man_${it.id}" }) { ev ->
+                val isTent = ev.status == SlotStatus.TENTATIVE.name
+                val scheduleDesc = if (!ev.date.isNullOrBlank()) {
+                    ev.date
+                } else {
+                    val days = (0..6).filter { (ev.repeatDaysMask and (1 shl it)) != 0 }.joinToString("·") { DOW_CN[it].removePrefix("周") }
+                    "每周 $days"
+                }
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(ev.title, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    text = if (isTent) "轻忙" else "忙碌",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isTent) FreeSlotColors.AmberDark else FreeSlotColors.RoseDark,
+                                )
+                            }
+                            Text(
+                                text = "$scheduleDesc · ${ScheduleSanitizerEngine.formatMinutes(ev.startMin)}–${ScheduleSanitizerEngine.formatMinutes(ev.endMin)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(checked = ev.enabled, onCheckedChange = { onToggleManual(ev.id, it) })
+                        IconButton(onClick = { onEditManual(ev) }) {
+                            Icon(Icons.Rounded.Edit, contentDescription = "编辑")
+                        }
+                        IconButton(onClick = { onDeleteManual(ev.id) }) {
+                            Icon(Icons.Rounded.Delete, contentDescription = "删除", tint = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "hdr_override") {
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text("强制覆盖规则（最高优先级）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("用于把已有日历时段改空闲，或临时覆盖为忙碌", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                FilledTonalButton(onClick = onAddOverride) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("新增")
+                }
+            }
+        }
+
+        if (state.overrideRules.isEmpty()) {
+            item(key = "ov_empty") {
+                EmptyCard("暂无生效中的覆盖规则", "在「概览」点单条日历日程或快捷按钮也会出现在这里。")
+            }
+        } else {
+            items(state.overrideRules, key = { "ov_${it.id}" }) { ov ->
+                val eff = runCatching { OverrideEffect.valueOf(ov.effect) }.getOrDefault(OverrideEffect.FORCE_BUSY)
+                val accent = when (eff) {
+                    OverrideEffect.FORCE_FREE -> FreeSlotColors.Emerald
+                    OverrideEffect.FORCE_TENTATIVE -> FreeSlotColors.Amber
+                    OverrideEffect.FORCE_BUSY -> FreeSlotColors.Rose
+                }
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(eff.labelCn, color = accent, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
+                                Text(ov.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Text(
+                                text = "${ov.date} · ${ScheduleSanitizerEngine.formatMinutes(ov.startMin)}–${ScheduleSanitizerEngine.formatMinutes(ov.endMin)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        IconButton(onClick = { onDeleteOverride(ov.id) }) {
+                            Icon(Icons.Rounded.Delete, contentDescription = "删除覆盖", tint = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CalendarsTab(
+    state: FreeSlotUiState,
+    onRequestPermission: () -> Unit,
+    onRefreshCalendars: () -> Unit,
+    onToggleCalendar: (Long) -> Unit,
+    onUpdateFilters: (Int, Int, Int, Boolean, Boolean, Int, Boolean, Boolean) -> Unit,
+    onUnignoreEvent: (Long) -> Unit,
+) {
+    val s = state.settings
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item(key = "cal_perm") {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("系统日历数据源", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        if (state.hasCalendarPermission) {
+                            TextButton(onClick = onRefreshCalendars) { Text("刷新列表") }
+                        }
+                    }
+                    if (!state.hasCalendarPermission) {
+                        Text(
+                            "需要读取日历权限（READ_CALENDAR）以自动展开系统日历中的重复日程；应用仅在本地提取时间段，绝不上传日历标题或备注。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Button(onClick = onRequestPermission, modifier = Modifier.fillMaxWidth()) {
+                            Text("授予日历读取权限")
+                        }
+                    } else if (state.deviceCalendars.isEmpty()) {
+                        Text(
+                            "未检测到可见系统日历账户，您仍可使用「手动/覆盖」维护日程。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        Text(
+                            "勾选要纳入闲忙计算的日历（建议不勾选节假日与生日日历）：",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (state.hasCalendarPermission && state.deviceCalendars.isNotEmpty()) {
+            items(state.deviceCalendars, key = { "cal_${it.id}" }) { cal ->
+                val checked = cal.id in s.selectedCalendarIds
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    modifier = Modifier.clickable { onToggleCalendar(cal.id) },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .clip(CircleShape)
+                                .background(Color(cal.color or 0xFF000000.toInt())),
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(cal.displayName, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                            if (cal.accountName.isNotBlank()) {
+                                Text(cal.accountName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        Checkbox(checked = checked, onCheckedChange = { onToggleCalendar(cal.id) })
+                    }
+                }
+            }
+        }
+
+        item(key = "cal_filters") {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text("过滤规则与活跃时段", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    }
+
+                    FilterSwitchRow("忽略全天日程（防节假日/生日占满整天）", s.ignoreAllDay) {
+                        onUpdateFilters(s.windowDays, s.activeStartMin, s.activeEndMin, it, s.ignoreLongEvents, s.maxEventDurationHours, s.ignoreFreeEvents, s.ignoreDeclined)
+                    }
+                    FilterSwitchRow("忽略跨天/超长背景日程（防多日目标占满整天）", s.ignoreLongEvents) {
+                        onUpdateFilters(s.windowDays, s.activeStartMin, s.activeEndMin, s.ignoreAllDay, it, s.maxEventDurationHours, s.ignoreFreeEvents, s.ignoreDeclined)
+                    }
+                    if (s.ignoreLongEvents) {
+                        Text(
+                            text = "单条日程持续达到以下时长时自动忽略" +
+                                if (state.filteredLongEventCount > 0) "（当前已过滤 ${state.filteredLongEventCount} 条）" else "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(12, 18, 24, 48).forEach { hrs ->
+                                FilterChip(
+                                    selected = s.maxEventDurationHours == hrs,
+                                    onClick = {
+                                        onUpdateFilters(s.windowDays, s.activeStartMin, s.activeEndMin, s.ignoreAllDay, true, hrs, s.ignoreFreeEvents, s.ignoreDeclined)
+                                    },
+                                    label = { Text("≥${hrs}h") },
+                                )
+                            }
+                        }
+                    }
+                    FilterSwitchRow("忽略系统日历中标为「空闲」的事件", s.ignoreFreeEvents) {
+                        onUpdateFilters(s.windowDays, s.activeStartMin, s.activeEndMin, s.ignoreAllDay, s.ignoreLongEvents, s.maxEventDurationHours, it, s.ignoreDeclined)
+                    }
+                    FilterSwitchRow("忽略我已拒绝的日程邀请", s.ignoreDeclined) {
+                        onUpdateFilters(s.windowDays, s.activeStartMin, s.activeEndMin, s.ignoreAllDay, s.ignoreLongEvents, s.maxEventDurationHours, s.ignoreFreeEvents, it)
+                    }
+
+                    Text("同步未来天数", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(7, 14, 30).forEach { d ->
+                            FilterChip(
+                                selected = s.windowDays == d,
+                                onClick = {
+                                    onUpdateFilters(d, s.activeStartMin, s.activeEndMin, s.ignoreAllDay, s.ignoreLongEvents, s.maxEventDurationHours, s.ignoreFreeEvents, s.ignoreDeclined)
+                                },
+                                label = { Text("${d} 天") },
+                            )
+                        }
+                    }
+
+                    Text("每日活跃时段（时段外在网页显示为「休息中」）", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    TimeStepperRow(
+                        label = "活跃开始",
+                        minutes = s.activeStartMin,
+                        minBound = 0,
+                        maxBound = (s.activeEndMin - 60).coerceAtLeast(0),
+                        step = 30,
+                        onChange = {
+                            onUpdateFilters(s.windowDays, it, s.activeEndMin, s.ignoreAllDay, s.ignoreLongEvents, s.maxEventDurationHours, s.ignoreFreeEvents, s.ignoreDeclined)
+                        },
+                    )
+                    TimeStepperRow(
+                        label = "活跃结束",
+                        minutes = s.activeEndMin,
+                        minBound = (s.activeStartMin + 60).coerceAtMost(1440),
+                        maxBound = 1440,
+                        step = 30,
+                        onChange = {
+                            onUpdateFilters(s.windowDays, s.activeStartMin, it, s.ignoreAllDay, s.ignoreLongEvents, s.maxEventDurationHours, s.ignoreFreeEvents, s.ignoreDeclined)
+                        },
+                    )
+                }
+            }
+        }
+
+        if (s.ignoredEventLabels.isNotEmpty()) {
+            item(key = "ignored_events_card") {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("已屏蔽的系统日程", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            "以下日程不会计入忙闲统计，点击右侧可随时恢复：",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        s.ignoredEventLabels.entries.forEach { (evId, title) ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = { onUnignoreEvent(evId) }) {
+                                    Text("恢复")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterSwitchRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun SyncTab(
+    state: FreeSlotUiState,
+    onScanQr: () -> Unit,
+    onParseBindUri: (String) -> Unit,
+    onSaveConnection: (String, String, String) -> Unit,
+    onTestConnection: (String, String) -> Unit,
+    onSyncNow: () -> Unit,
+    onUpdateAutoSync: (Boolean, Int) -> Unit,
+    onRearmSchedule: () -> Unit,
+    onRefreshKeepAlive: () -> Unit,
+    onCopyFeedback: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val s = state.settings
+    var endpoint by remember(s.syncEndpoint) { mutableStateOf(s.syncEndpoint) }
+    var token by remember(s.syncToken) { mutableStateOf(s.syncToken) }
+    var pageUrl by remember(s.previewPageUrl) { mutableStateOf(s.previewPageUrl) }
+    var showToken by remember { mutableStateOf(false) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item(key = "sync_bind") {
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("服务端连接绑定", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        "在你的网页后台打开「日程同步」扫码，或复制绑定口令一键填入。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = onScanQr,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("扫码绑定")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                val clip = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                                onParseBindUri(clip)
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("粘贴绑定口令")
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = endpoint,
+                        onValueChange = { endpoint = it },
+                        label = { Text("同步接口地址（Sync Endpoint）") },
+                        placeholder = { Text("https://example.com/api/schedule/sync") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = token,
+                        onValueChange = { token = it },
+                        label = { Text("独立同步令牌（Sync Token）") },
+                        singleLine = true,
+                        visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showToken = !showToken }) {
+                                Icon(
+                                    if (showToken) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = "切换显示令牌",
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = pageUrl,
+                        onValueChange = { pageUrl = it },
+                        label = { Text("公开日程分享页地址（可选）") },
+                        placeholder = { Text("https://example.com/schedule/") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = { onSaveConnection(endpoint, token, pageUrl) },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("保存配置") }
+                        OutlinedButton(
+                            onClick = { onTestConnection(endpoint, token) },
+                            enabled = !state.isTestingConnection,
+                            modifier = Modifier.weight(1f),
+                        ) { Text(if (state.isTestingConnection) "测试中…" else "测试连接") }
+                    }
+
+                    Button(
+                        onClick = {
+                            onSaveConnection(endpoint, token, pageUrl)
+                            onSyncNow()
+                        },
+                        enabled = !state.isSyncing && endpoint.isNotBlank() && token.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = FreeSlotColors.Indigo),
+                    ) {
+                        Icon(Icons.Rounded.CloudDone, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (state.isSyncing) "正在同步…" else "保存并立即同步")
+                    }
+
+                    if (pageUrl.isNotBlank()) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            FilledTonalButton(
+                                onClick = {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("schedule_url", pageUrl))
+                                    onCopyFeedback("已复制日程分享链接")
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("复制分享链接")
+                            }
+                            FilledTonalButton(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(pageUrl)))
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("打开网页")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "sync_auto") {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FilterSwitchRow("低耗电自动同步（日历变更触发 + 定时兜底）", s.autoSyncEnabled) {
+                        onUpdateAutoSync(it, s.syncIntervalMinutes)
+                    }
+                    if (s.autoSyncEnabled) {
+                        Text("定时兜底间隔", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(15, 30, 60).forEach { mins ->
+                                FilterChip(
+                                    selected = s.syncIntervalMinutes == mins,
+                                    onClick = { onUpdateAutoSync(true, mins) },
+                                    label = { Text("${mins} 分钟") },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "sync_keep_alive") {
+            val ka = state.keepAliveStatus
+            val ready = ka.allHealthy && s.isBound && s.autoSyncEnabled
+            val badgeColor = if (ready) FreeSlotColors.Emerald else FreeSlotColors.Amber
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Rounded.BatteryChargingFull, contentDescription = null, modifier = Modifier.size(19.dp))
+                            Text("后台保活自检", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        }
+                        Surface(shape = RoundedCornerShape(999.dp), color = badgeColor.copy(alpha = 0.14f)) {
+                            Text(
+                                text = if (ready) "已就绪" else "建议优化",
+                                color = badgeColor,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "应用平时无常驻后台进程，放行电池优化不会增加待机耗电，仅确保系统日历变动时能按时唤醒同步。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    KeepAliveCheckRow(
+                        title = "电池优化白名单",
+                        passed = ka.batteryOptimizationIgnored,
+                        statusText = if (ka.batteryOptimizationIgnored) "已无限制" else "受省电限制",
+                    )
+                    KeepAliveCheckRow(
+                        title = "后台网络访问",
+                        passed = ka.backgroundDataAllowed,
+                        statusText = if (ka.backgroundDataAllowed) "已允许" else "流量节省受限",
+                    )
+                    val schedOk = ka.schedulerActive && s.isBound && s.autoSyncEnabled
+                    val schedText = when {
+                        !s.isBound -> "待绑定服务端"
+                        !s.autoSyncEnabled -> "自动同步已关闭"
+                        ka.calendarObserverActive && ka.periodicWorkActive -> "日历监听 + 定时运行中"
+                        ka.schedulerActive -> "系统队列运行中"
+                        else -> "未挂起"
+                    }
+                    KeepAliveCheckRow(
+                        title = "系统后台调度队列",
+                        passed = schedOk,
+                        statusText = schedText,
+                    )
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        if (!ka.batteryOptimizationIgnored) {
+                            Button(
+                                onClick = {
+                                    val launched = KeepAliveHelper.openBatteryOptimizationSettings(context)
+                                    if (!launched) onCopyFeedback("无法自动打开设置，请手动在系统电池设置中设为无限制")
+                                },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            ) {
+                                Text("一键关闭电池优化")
+                            }
+                        } else {
+                            FilledTonalButton(
+                                onClick = {
+                                    KeepAliveHelper.openBatteryOptimizationSettings(context)
+                                },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            ) {
+                                Text("查看电池设置")
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val launched = KeepAliveHelper.openAppDetailsSettings(context)
+                                if (!launched) onCopyFeedback("请在系统设置 → 应用管理中允许本应用自启动与后台活动")
+                            },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Icon(Icons.Rounded.SettingsApplications, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("启动管理 / 详情")
+                        }
+                    }
+
+                    if (!ka.backgroundDataAllowed || (!schedOk && s.isBound)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            if (!ka.backgroundDataAllowed) {
+                                OutlinedButton(
+                                    onClick = { KeepAliveHelper.openBackgroundDataSettings(context) },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("放行后台流量")
+                                }
+                            }
+                            if (!schedOk && s.isBound) {
+                                FilledTonalButton(
+                                    onClick = onRearmSchedule,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("重新挂起调度")
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "提示：在系统应用启动管理中开启「允许自启动 + 允许后台活动」更稳",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onRefreshKeepAlive, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                            Text("重新检测")
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "hist_hdr") {
+            Text("近期同步记录", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        }
+        if (state.syncHistory.isEmpty()) {
+            item(key = "hist_empty") {
+                EmptyCard("暂无同步记录", "完成首次同步后将在此展示记录与耗时状态。")
+            }
+        } else {
+            items(state.syncHistory, key = { "hist_${it.id}" }) { h ->
+                val timeStr = SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()).format(Date(h.timestampMs))
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${h.triggerSource} · ${h.message}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = if (h.success) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
+                            )
+                            Text(timeStr, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (h.success) {
+                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = FreeSlotColors.Emerald, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KeepAliveCheckRow(title: String, passed: Boolean, statusText: String) {
+    val accent = if (passed) FreeSlotColors.Emerald else FreeSlotColors.AmberDark
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(accent.copy(alpha = 0.08f))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.weight(1f),
+        ) {
+            Icon(
+                imageVector = if (passed) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+        }
+        Text(
+            text = statusText,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            color = accent,
+        )
+    }
+}
+
+@Composable
+private fun EmptyCard(title: String, subtitle: String) {
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
