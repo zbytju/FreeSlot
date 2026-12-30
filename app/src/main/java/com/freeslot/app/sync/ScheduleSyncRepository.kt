@@ -7,6 +7,7 @@ import com.freeslot.app.data.FreeSlotSettings
 import com.freeslot.app.data.OverrideRuleEntity
 import com.freeslot.app.data.SyncHistoryEntity
 import com.freeslot.app.engine.BindUriParser
+import com.freeslot.app.engine.HolidayCalendarEngine
 import com.freeslot.app.engine.LiveStatusSummary
 import com.freeslot.app.engine.LocalDayItem
 import com.freeslot.app.engine.OverrideEffect
@@ -34,6 +35,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 data class SyncSnapshot(
     val payload: ScheduleSyncPayload,
     val calendarEvents: List<RawCalendarEvent>,
+    val holidayDateLabels: Map<String, String>,
     val liveStatus: LiveStatusSummary,
 )
 
@@ -58,12 +60,17 @@ class ScheduleSyncRepository(
         .build()
 
     suspend fun ensureDefaultCalendarsIfNeeded(): FreeSlotSettings {
-        val current = prefs.current()
-        if (!current.calendarsInitialized && calendarReader.hasCalendarPermission()) {
+        var current = prefs.current()
+        if ((!current.calendarsInitialized || !current.courseCalendarsInitialized) && calendarReader.hasCalendarPermission()) {
             val cals = calendarReader.listCalendars()
             if (cals.isNotEmpty()) {
-                prefs.updateSelectedCalendars(calendarReader.suggestDefaultCalendarIds(cals))
-                return prefs.current()
+                if (!current.calendarsInitialized) {
+                    prefs.updateSelectedCalendars(calendarReader.suggestDefaultCalendarIds(cals))
+                }
+                if (!current.courseCalendarsInitialized) {
+                    prefs.updateCourseCalendars(calendarReader.suggestDefaultCourseCalendarIds(cals))
+                }
+                current = prefs.current()
             }
         }
         return current
@@ -82,6 +89,22 @@ class ScheduleSyncRepository(
                 zoneId = zone,
                 selectedCalendarIds = settings.selectedCalendarIds,
             )
+            val sysHolidays = if (settings.skipHolidaysForCourses && settings.skipStatutoryHolidays) {
+                calendarReader.readSystemHolidayDates(today, settings.windowDays, zone)
+            } else {
+                emptyMap()
+            }
+            val holidayMap = if (settings.skipHolidaysForCourses) {
+                HolidayCalendarEngine.resolveHolidayMap(
+                    windowStartDate = today,
+                    windowDays = settings.windowDays,
+                    includeStatutoryHolidays = settings.skipStatutoryHolidays,
+                    vacationRanges = settings.vacationRanges,
+                    systemHolidayMap = sysHolidays,
+                )
+            } else {
+                emptyMap()
+            }
             val manualRules = db.manualEventDao().getAllEnabled().map { it.toRuleInput() }
             val overrideRules = db.overrideRuleDao().getFromDate(todayStr).map { it.toRuleInput() }
 
@@ -92,15 +115,21 @@ class ScheduleSyncRepository(
                 calendarEvents = calEvents,
                 manualRules = manualRules,
                 overrideRules = overrideRules,
-                config = settings.toFilterConfig(),
+                config = settings.toFilterConfig(holidayMap),
             )
             val liveStatus = ScheduleSanitizerEngine.computeLiveStatus(payload, LocalDateTime.now(zone))
-            SyncSnapshot(payload = payload, calendarEvents = calEvents, liveStatus = liveStatus)
+            SyncSnapshot(
+                payload = payload,
+                calendarEvents = calEvents,
+                holidayDateLabels = holidayMap,
+                liveStatus = liveStatus,
+            )
         }
 
     suspend fun buildLocalDayItems(
         targetDate: LocalDate,
         calendarEvents: List<RawCalendarEvent>,
+        holidayDateLabels: Map<String, String>,
         settings: FreeSlotSettings,
     ): List<LocalDayItem> = withContext(Dispatchers.IO) {
         val zone = ZoneId.systemDefault()
@@ -113,7 +142,7 @@ class ScheduleSyncRepository(
             calendarEvents = calendarEvents,
             manualRules = manualRules,
             overrideRules = overrideRules,
-            config = settings.toFilterConfig(),
+            config = settings.toFilterConfig(holidayDateLabels),
         )
     }
 

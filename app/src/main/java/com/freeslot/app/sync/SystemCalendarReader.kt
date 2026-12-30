@@ -7,9 +7,13 @@ import android.content.pm.PackageManager
 import android.provider.CalendarContract
 import androidx.core.content.ContextCompat
 import com.freeslot.app.engine.DeviceCalendar
+import com.freeslot.app.engine.HolidayCalendarEngine
 import com.freeslot.app.engine.RawCalendarEvent
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 
 class SystemCalendarReader(private val context: Context) {
 
@@ -70,6 +74,96 @@ class SystemCalendarReader(private val context: Context) {
             holidayKeywords.none { kw -> lower.contains(kw) }
         }
         return (preferred.ifEmpty { calendars }).map { it.id }.toSet()
+    }
+
+    /**
+     * Suggest calendars that look like academic course timetables so they automatically
+     * skip public holidays & winter/summer vacations out of the box.
+     */
+    fun suggestDefaultCourseCalendarIds(calendars: List<DeviceCalendar>): Set<Long> {
+        val courseKeywords = listOf(
+            "coursetable", "course", "timetable", "课表", "课程",
+            "大学", "学院", "学校", "学期", "class_schedule",
+        )
+        return calendars.filter { cal ->
+            val lower = "${cal.displayName} ${cal.accountName} ${cal.accountType}".lowercase()
+            courseKeywords.any { kw -> lower.contains(kw) }
+        }.map { it.id }.toSet()
+    }
+
+    /**
+     * Extract statutory off-days from device holiday calendars (if present) as a supplement
+     * to the built-in holiday table. Properly handles UTC-midnight ALL_DAY instances.
+     */
+    fun readSystemHolidayDates(
+        windowStartDate: LocalDate,
+        windowDays: Int,
+        zoneId: ZoneId,
+    ): Map<String, String> {
+        if (!hasCalendarPermission()) return emptyMap()
+        val holidayCalKeywords = listOf("holiday", "节假日")
+        val holidayCalIds = listCalendars()
+            .filter { cal ->
+                val lower = "${cal.displayName} ${cal.accountName} ${cal.accountType}".lowercase()
+                holidayCalKeywords.any { kw -> lower.contains(kw) }
+            }
+            .map { it.id }
+            .toSet()
+        if (holidayCalIds.isEmpty()) return emptyMap()
+
+        val queryStartMs = windowStartDate.minusDays(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
+        val queryEndMs = windowStartDate.plusDays((windowDays + 2).toLong()).atStartOfDay(zoneId).toInstant().toEpochMilli()
+
+        val uriBuilder = CalendarContract.Instances.CONTENT_URI.buildUpon()
+        ContentUris.appendId(uriBuilder, queryStartMs)
+        ContentUris.appendId(uriBuilder, queryEndMs)
+
+        val projection = arrayOf(
+            CalendarContract.Instances.CALENDAR_ID,
+            CalendarContract.Instances.TITLE,
+            CalendarContract.Instances.BEGIN,
+            CalendarContract.Instances.END,
+            CalendarContract.Instances.ALL_DAY,
+        )
+
+        val fmt = DateTimeFormatter.ISO_LOCAL_DATE
+        val out = linkedMapOf<String, String>()
+        runCatching {
+            context.contentResolver.query(
+                uriBuilder.build(),
+                projection,
+                null,
+                null,
+                "${CalendarContract.Instances.BEGIN} ASC",
+            )?.use { c ->
+                val idxCal = c.getColumnIndexOrThrow(CalendarContract.Instances.CALENDAR_ID)
+                val idxTitle = c.getColumnIndexOrThrow(CalendarContract.Instances.TITLE)
+                val idxBegin = c.getColumnIndexOrThrow(CalendarContract.Instances.BEGIN)
+                val idxEnd = c.getColumnIndexOrThrow(CalendarContract.Instances.END)
+                val idxAllDay = c.getColumnIndexOrThrow(CalendarContract.Instances.ALL_DAY)
+
+                while (c.moveToNext()) {
+                    if (c.getLong(idxCal) !in holidayCalIds) continue
+                    val title = c.getString(idxTitle).orEmpty().trim()
+                    if (!HolidayCalendarEngine.isSystemHolidayOffTitle(title)) continue
+                    val begin = c.getLong(idxBegin)
+                    val end = c.getLong(idxEnd)
+                    if (end <= begin) continue
+                    val isAllDay = c.getInt(idxAllDay) == 1
+                    val targetZone = if (isAllDay) ZoneOffset.UTC else zoneId
+                    val startDate = Instant.ofEpochMilli(begin).atZone(targetZone).toLocalDate()
+                    val endDateExclusive = Instant.ofEpochMilli(end - 1L).atZone(targetZone).toLocalDate()
+                    var cur = startDate
+                    var guard = 0
+                    while (!cur.isAfter(endDateExclusive) && guard < 30) {
+                        out[cur.format(fmt)] = title.take(16)
+                        cur = cur.plusDays(1)
+                        guard++
+                    }
+                }
+            }
+        }
+        return out
     }
 
     fun readInstances(

@@ -127,6 +127,7 @@ fun FreeSlotAppScreen(
     var showManualDialog by remember { mutableStateOf(false) }
     var editingManual by remember { mutableStateOf<ManualEventEntity?>(null) }
     var showOverrideDialog by remember { mutableStateOf(false) }
+    var showVacationDialog by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(state.snackMessage) {
@@ -241,6 +242,13 @@ fun FreeSlotAppScreen(
                     onRequestPermission = onRequestCalendarPermission,
                     onRefreshCalendars = { viewModel.refreshCalendars() },
                     onToggleCalendar = { viewModel.toggleCalendarSelection(it) },
+                    onToggleCourseCalendar = { viewModel.toggleCourseCalendar(it) },
+                    onUpdateCourseHolidayRules = { skipCourses, skipStat ->
+                        viewModel.updateCourseHolidayRules(skipCourses, skipStat)
+                    },
+                    onAddVacationRange = { showVacationDialog = true },
+                    onToggleVacationRange = { id, en -> viewModel.toggleVacationRange(id, en) },
+                    onDeleteVacationRange = { viewModel.deleteVacationRange(it) },
                     onUpdateFilters = { w, aS, aE, allDay, longEv, maxHrs, free, dec ->
                         viewModel.updateFilters(w, aS, aE, allDay, longEv, maxHrs, free, dec)
                     },
@@ -281,6 +289,16 @@ fun FreeSlotAppScreen(
             onSave = { date, start, end, eff, lbl ->
                 viewModel.saveOverrideRule(date, start, end, eff, lbl)
                 showOverrideDialog = false
+            },
+        )
+    }
+
+    if (showVacationDialog) {
+        VacationRangeDialog(
+            onDismiss = { showVacationDialog = false },
+            onSave = { name, start, end ->
+                viewModel.addVacationRange(name, start, end)
+                showVacationDialog = false
             },
         )
     }
@@ -539,6 +557,24 @@ private fun OverviewTab(
 
         // 5. Day items (Local detail OR Sanitized preview)
         if (!state.showSanitizedPreview) {
+            if (state.skippedHolidayCourseCount > 0 && !state.selectedDateHolidayName.isNullOrBlank()) {
+                item(key = "holiday_course_skipped_notice") {
+                    Surface(
+                        onClick = onGoToCalendarsTab,
+                        color = FreeSlotColors.Emerald.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "当天为「${state.selectedDateHolidayName}」假期，已自动跳过 ${state.skippedHolidayCourseCount} 条课程表日程（其他普通日程照常同步）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = FreeSlotColors.EmeraldDark,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                }
+            }
             if (state.filteredLongEventCount > 0) {
                 item(key = "long_filtered_notice") {
                     Surface(
@@ -882,6 +918,11 @@ private fun CalendarsTab(
     onRequestPermission: () -> Unit,
     onRefreshCalendars: () -> Unit,
     onToggleCalendar: (Long) -> Unit,
+    onToggleCourseCalendar: (Long) -> Unit,
+    onUpdateCourseHolidayRules: (Boolean, Boolean) -> Unit,
+    onAddVacationRange: () -> Unit,
+    onToggleVacationRange: (String, Boolean) -> Unit,
+    onDeleteVacationRange: (String) -> Unit,
     onUpdateFilters: (Int, Int, Int, Boolean, Boolean, Int, Boolean, Boolean) -> Unit,
     onUnignoreEvent: (Long) -> Unit,
 ) {
@@ -936,31 +977,152 @@ private fun CalendarsTab(
         if (state.hasCalendarPermission && state.deviceCalendars.isNotEmpty()) {
             items(state.deviceCalendars, key = { "cal_${it.id}" }) { cal ->
                 val checked = cal.id in s.selectedCalendarIds
+                val isCourse = cal.id in s.courseCalendarIds
                 Card(
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     modifier = Modifier.clickable { onToggleCalendar(cal.id) },
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(12.dp)
-                                .clip(CircleShape)
-                                .background(Color(cal.color or 0xFF000000.toInt())),
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(cal.displayName, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
-                            if (cal.accountName.isNotBlank()) {
-                                Text(cal.accountName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(12.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(cal.color or 0xFF000000.toInt())),
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(cal.displayName, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                                if (cal.accountName.isNotBlank()) {
+                                    Text(cal.accountName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            Checkbox(checked = checked, onCheckedChange = { onToggleCalendar(cal.id) })
+                        }
+                        if (checked) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = if (isCourse) "节假日与寒暑假自动跳过此日历" else "普通日程（节假日照常执行）",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isCourse) FreeSlotColors.Indigo else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                FilterChip(
+                                    selected = isCourse,
+                                    onClick = { onToggleCourseCalendar(cal.id) },
+                                    label = { Text(if (isCourse) "课程表 · 假期跳过" else "标为课程表") },
+                                )
                             }
                         }
-                        Checkbox(checked = checked, onCheckedChange = { onToggleCalendar(cal.id) })
+                    }
+                }
+            }
+        }
+
+        item(key = "course_holiday_card") {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("课程表节假日与寒暑假跳过", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                "仅对上方标为「课程表」的日历生效，普通日历与手动日程照常执行",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    FilterSwitchRow("课程表自动跳过节假日与假期", s.skipHolidaysForCourses) {
+                        onUpdateCourseHolidayRules(it, s.skipStatutoryHolidays)
+                    }
+
+                    if (s.skipHolidaysForCourses) {
+                        FilterSwitchRow("自动跳过法定节假日（内置 2026–2027 放假表 + 系统节假日）", s.skipStatutoryHolidays) {
+                            onUpdateCourseHolidayRules(true, it)
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("寒暑假 / 自定义停课区间", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                            FilledTonalButton(
+                                onClick = onAddVacationRange,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("添加假期")
+                            }
+                        }
+
+                        if (s.vacationRanges.isEmpty()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = "尚未配置寒暑假区间。点击上方「添加假期」填入寒假、暑假或考试周起止日期，区间内课程表将自动停课跳过，其他日程不受影响。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(11.dp),
+                                )
+                            }
+                        } else {
+                            s.vacationRanges.forEach { vr ->
+                                val days = com.freeslot.app.engine.HolidayCalendarEngine.expandRange(vr.startDate, vr.endDate).size
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(vr.name, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                                            Text(
+                                                text = "${vr.startDate} ~ ${vr.endDate}（共 ${days} 天）",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        Switch(
+                                            checked = vr.enabled,
+                                            onCheckedChange = { onToggleVacationRange(vr.id, it) },
+                                        )
+                                        IconButton(onClick = { onDeleteVacationRange(vr.id) }) {
+                                            Icon(Icons.Rounded.Delete, contentDescription = "删除假期", tint = MaterialTheme.colorScheme.error)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

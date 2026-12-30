@@ -16,14 +16,17 @@ import com.freeslot.app.engine.LocalDayItem
 import com.freeslot.app.engine.OverrideEffect
 import com.freeslot.app.engine.RawCalendarEvent
 import com.freeslot.app.engine.SanitizedBlock
+import com.freeslot.app.engine.ScheduleSanitizerEngine
 import com.freeslot.app.engine.ScheduleSyncPayload
 import com.freeslot.app.engine.SlotStatus
+import com.freeslot.app.engine.VacationRange
 import com.freeslot.app.sync.KeepAliveHelper
 import com.freeslot.app.sync.KeepAliveStatus
 import com.freeslot.app.sync.SyncWorkScheduler
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -49,6 +52,8 @@ data class FreeSlotUiState(
     val payload: ScheduleSyncPayload? = null,
     val localDayItems: List<LocalDayItem> = emptyList(),
     val filteredLongEventCount: Int = 0,
+    val skippedHolidayCourseCount: Int = 0,
+    val selectedDateHolidayName: String? = null,
     val sanitizedDayBlocks: List<SanitizedBlock> = emptyList(),
     val manualEvents: List<ManualEventEntity> = emptyList(),
     val overrideRules: List<OverrideRuleEntity> = emptyList(),
@@ -72,9 +77,17 @@ class FreeSlotViewModel(application: Application) : AndroidViewModel(application
     private val _liveStatus = MutableStateFlow(
         LiveStatusSummary(LiveState.FREE, "正在读取日程…", "本地脱敏引擎就绪")
     )
+    private data class DayPreviewState(
+        val items: List<LocalDayItem> = emptyList(),
+        val filteredLongCount: Int = 0,
+        val skippedHolidayCourseCount: Int = 0,
+        val holidayName: String? = null,
+    )
+
     private val _payload = MutableStateFlow<ScheduleSyncPayload?>(null)
-    private val _localDayState = MutableStateFlow<Pair<List<LocalDayItem>, Int>>(emptyList<LocalDayItem>() to 0)
+    private val _localDayState = MutableStateFlow(DayPreviewState())
     private val _cachedCalEvents = MutableStateFlow<List<RawCalendarEvent>>(emptyList())
+    private val _cachedHolidays = MutableStateFlow<Map<String, String>>(emptyMap())
     private val _isSyncing = MutableStateFlow(false)
     private val _isTesting = MutableStateFlow(false)
     private val _keepAlive = MutableStateFlow(KeepAliveStatus())
@@ -122,8 +135,10 @@ class FreeSlotViewModel(application: Application) : AndroidViewModel(application
             showSanitizedPreview = v.b,
             liveStatus = v.e,
             payload = s.a,
-            localDayItems = s.b.first,
-            filteredLongEventCount = s.b.second,
+            localDayItems = s.b.items,
+            filteredLongEventCount = s.b.filteredLongCount,
+            skippedHolidayCourseCount = s.b.skippedHolidayCourseCount,
+            selectedDateHolidayName = s.b.holidayName,
             sanitizedDayBlocks = sanBlocks,
             manualEvents = b.b,
             overrideRules = b.c,
@@ -181,12 +196,26 @@ class FreeSlotViewModel(application: Application) : AndroidViewModel(application
             _payload.value = snapshot.payload
             _liveStatus.value = snapshot.liveStatus
             _cachedCalEvents.value = snapshot.calendarEvents
-            val items = repo.buildLocalDayItems(_selectedDate.value, snapshot.calendarEvents, settings)
-            val longFiltered = com.freeslot.app.engine.ScheduleSanitizerEngine.countFilteredLongEvents(
+            _cachedHolidays.value = snapshot.holidayDateLabels
+            val selDate = _selectedDate.value
+            val filterCfg = settings.toFilterConfig(snapshot.holidayDateLabels)
+            val items = repo.buildLocalDayItems(selDate, snapshot.calendarEvents, snapshot.holidayDateLabels, settings)
+            val longFiltered = ScheduleSanitizerEngine.countFilteredLongEvents(
                 snapshot.calendarEvents,
-                settings.toFilterConfig(),
+                filterCfg,
             )
-            _localDayState.value = items to longFiltered
+            val (skippedCourses, holidayName) = ScheduleSanitizerEngine.countSkippedHolidayCourseItems(
+                targetDate = selDate,
+                zoneId = ZoneId.systemDefault(),
+                calendarEvents = snapshot.calendarEvents,
+                config = filterCfg,
+            )
+            _localDayState.value = DayPreviewState(
+                items = items,
+                filteredLongCount = longFiltered,
+                skippedHolidayCourseCount = skippedCourses,
+                holidayName = holidayName,
+            )
             _keepAlive.value = withContext(Dispatchers.IO) { KeepAliveHelper.inspect(app) }
         }
     }
@@ -217,8 +246,20 @@ class FreeSlotViewModel(application: Application) : AndroidViewModel(application
         _selectedDate.value = date
         viewModelScope.launch {
             val settings = prefs.current()
-            val items = repo.buildLocalDayItems(date, _cachedCalEvents.value, settings)
-            _localDayState.value = items to _localDayState.value.second
+            val holidays = _cachedHolidays.value
+            val filterCfg = settings.toFilterConfig(holidays)
+            val items = repo.buildLocalDayItems(date, _cachedCalEvents.value, holidays, settings)
+            val (skippedCourses, holidayName) = ScheduleSanitizerEngine.countSkippedHolidayCourseItems(
+                targetDate = date,
+                zoneId = ZoneId.systemDefault(),
+                calendarEvents = _cachedCalEvents.value,
+                config = filterCfg,
+            )
+            _localDayState.value = _localDayState.value.copy(
+                items = items,
+                skippedHolidayCourseCount = skippedCourses,
+                holidayName = holidayName,
+            )
         }
     }
 
@@ -243,6 +284,67 @@ class FreeSlotViewModel(application: Application) : AndroidViewModel(application
             if (cur.isBound && cur.autoSyncEnabled) {
                 triggerSync("切换日历源")
             }
+        }
+    }
+
+    fun toggleCourseCalendar(calendarId: Long) {
+        viewModelScope.launch {
+            val cur = prefs.current()
+            val next = cur.courseCalendarIds.toMutableSet()
+            val added = next.add(calendarId)
+            if (!added) next.remove(calendarId)
+            prefs.updateCourseCalendars(next)
+            if (cur.isBound && cur.autoSyncEnabled) {
+                triggerSync("更新课程表标记")
+            } else {
+                _snack.value = if (added) "已标记为课程表（节假日与寒暑假自动跳过）" else "已取消课程表标记"
+            }
+        }
+    }
+
+    fun updateCourseHolidayRules(skipForCourses: Boolean, skipStatutory: Boolean) {
+        viewModelScope.launch {
+            prefs.updateCourseHolidayRules(skipForCourses, skipStatutory)
+            val cur = prefs.current()
+            if (cur.isBound && cur.autoSyncEnabled) {
+                triggerSync("更新节假日跳过规则")
+            }
+        }
+    }
+
+    fun addVacationRange(name: String, startDate: String, endDate: String) {
+        viewModelScope.launch {
+            val range = VacationRange(
+                id = UUID.randomUUID().toString().take(8),
+                name = name.trim().ifBlank { "自定义假期" },
+                startDate = startDate,
+                endDate = endDate,
+                enabled = true,
+            )
+            prefs.upsertVacationRange(range)
+            val cur = prefs.current()
+            if (cur.isBound && cur.autoSyncEnabled) {
+                triggerSync("添加假期区间")
+            } else {
+                _snack.value = "已添加「${range.name}」（$startDate ~ $endDate）"
+            }
+        }
+    }
+
+    fun toggleVacationRange(id: String, enabled: Boolean) {
+        viewModelScope.launch {
+            prefs.toggleVacationRange(id, enabled)
+            val cur = prefs.current()
+            if (cur.isBound && cur.autoSyncEnabled) triggerSync("开关假期区间")
+        }
+    }
+
+    fun deleteVacationRange(id: String) {
+        viewModelScope.launch {
+            prefs.deleteVacationRange(id)
+            val cur = prefs.current()
+            if (cur.isBound && cur.autoSyncEnabled) triggerSync("删除假期区间")
+            else _snack.value = "已删除假期区间"
         }
     }
 

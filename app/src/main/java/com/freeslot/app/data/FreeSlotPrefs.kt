@@ -10,9 +10,12 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.freeslot.app.engine.FilterConfig
+import com.freeslot.app.engine.VacationRange
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 private val Context.freeSlotDataStore: DataStore<Preferences> by preferencesDataStore(name = "freeslot_prefs")
 
@@ -22,6 +25,11 @@ data class FreeSlotSettings(
     val previewPageUrl: String = "",
     val selectedCalendarIds: Set<Long> = emptySet(),
     val calendarsInitialized: Boolean = false,
+    val courseCalendarIds: Set<Long> = emptySet(),
+    val courseCalendarsInitialized: Boolean = false,
+    val skipHolidaysForCourses: Boolean = true,
+    val skipStatutoryHolidays: Boolean = true,
+    val vacationRanges: List<VacationRange> = emptyList(),
     val windowDays: Int = 14,
     val activeStartMin: Int = 8 * 60,
     val activeEndMin: Int = 23 * 60,
@@ -41,13 +49,16 @@ data class FreeSlotSettings(
     val isBound: Boolean
         get() = syncEndpoint.isNotBlank() && syncToken.isNotBlank()
 
-    fun toFilterConfig(): FilterConfig = FilterConfig(
+    fun toFilterConfig(holidayDateLabels: Map<String, String> = emptyMap()): FilterConfig = FilterConfig(
         ignoreAllDay = ignoreAllDay,
         ignoreLongEvents = ignoreLongEvents,
         maxEventDurationHours = maxEventDurationHours,
         ignoreFreeEvents = ignoreFreeEvents,
         ignoreDeclined = ignoreDeclined,
         ignoredEventIds = ignoredEventIds,
+        skipHolidaysForCourses = skipHolidaysForCourses,
+        courseCalendarIds = courseCalendarIds,
+        holidayDateLabels = holidayDateLabels,
         activeStartMin = activeStartMin,
         activeEndMin = activeEndMin,
     )
@@ -60,6 +71,11 @@ class FreeSlotPrefs(private val context: Context) {
         val PREVIEW_PAGE_URL = stringPreferencesKey("preview_page_url")
         val SELECTED_CALENDARS = stringSetPreferencesKey("selected_calendar_ids")
         val CALENDARS_INIT = booleanPreferencesKey("calendars_initialized")
+        val COURSE_CALENDARS = stringSetPreferencesKey("course_calendar_ids")
+        val COURSE_CALENDARS_INIT = booleanPreferencesKey("course_calendars_initialized")
+        val SKIP_HOLIDAYS_COURSES = booleanPreferencesKey("skip_holidays_for_courses")
+        val SKIP_STATUTORY_HOLIDAYS = booleanPreferencesKey("skip_statutory_holidays")
+        val VACATION_RANGES_JSON = stringPreferencesKey("vacation_ranges_json")
         val WINDOW_DAYS = intPreferencesKey("window_days")
         val ACTIVE_START = intPreferencesKey("active_start_min")
         val ACTIVE_END = intPreferencesKey("active_end_min")
@@ -76,14 +92,25 @@ class FreeSlotPrefs(private val context: Context) {
         val LAST_SYNC_ERR = stringPreferencesKey("last_sync_error")
     }
 
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
     val settingsFlow: Flow<FreeSlotSettings> = context.freeSlotDataStore.data.map { p ->
         val parsedIgnored = parseIgnoredEntries(p[Keys.IGNORED_EVENTS].orEmpty())
+        val parsedVacations = p[Keys.VACATION_RANGES_JSON]
+            ?.takeIf { it.isNotBlank() }
+            ?.let { raw -> runCatching { json.decodeFromString<List<VacationRange>>(raw) }.getOrNull() }
+            .orEmpty()
         FreeSlotSettings(
             syncEndpoint = p[Keys.SYNC_ENDPOINT].orEmpty(),
             syncToken = p[Keys.SYNC_TOKEN].orEmpty(),
             previewPageUrl = p[Keys.PREVIEW_PAGE_URL].orEmpty(),
             selectedCalendarIds = p[Keys.SELECTED_CALENDARS].orEmpty().mapNotNull { it.toLongOrNull() }.toSet(),
             calendarsInitialized = p[Keys.CALENDARS_INIT] ?: false,
+            courseCalendarIds = p[Keys.COURSE_CALENDARS].orEmpty().mapNotNull { it.toLongOrNull() }.toSet(),
+            courseCalendarsInitialized = p[Keys.COURSE_CALENDARS_INIT] ?: false,
+            skipHolidaysForCourses = p[Keys.SKIP_HOLIDAYS_COURSES] ?: true,
+            skipStatutoryHolidays = p[Keys.SKIP_STATUTORY_HOLIDAYS] ?: true,
+            vacationRanges = parsedVacations,
             windowDays = (p[Keys.WINDOW_DAYS] ?: 14).coerceIn(7, 30),
             activeStartMin = (p[Keys.ACTIVE_START] ?: (8 * 60)).coerceIn(0, 1380),
             activeEndMin = (p[Keys.ACTIVE_END] ?: (23 * 60)).coerceIn(60, 1440),
@@ -132,6 +159,56 @@ class FreeSlotPrefs(private val context: Context) {
         context.freeSlotDataStore.edit { p ->
             p[Keys.SELECTED_CALENDARS] = ids.map { it.toString() }.toSet()
             p[Keys.CALENDARS_INIT] = true
+        }
+    }
+
+    suspend fun updateCourseCalendars(ids: Set<Long>) {
+        context.freeSlotDataStore.edit { p ->
+            p[Keys.COURSE_CALENDARS] = ids.map { it.toString() }.toSet()
+            p[Keys.COURSE_CALENDARS_INIT] = true
+        }
+    }
+
+    suspend fun updateCourseHolidayRules(skipForCourses: Boolean, skipStatutory: Boolean) {
+        context.freeSlotDataStore.edit { p ->
+            p[Keys.SKIP_HOLIDAYS_COURSES] = skipForCourses
+            p[Keys.SKIP_STATUTORY_HOLIDAYS] = skipStatutory
+        }
+    }
+
+    suspend fun upsertVacationRange(range: VacationRange) {
+        context.freeSlotDataStore.edit { p ->
+            val current = p[Keys.VACATION_RANGES_JSON]
+                ?.takeIf { it.isNotBlank() }
+                ?.let { raw -> runCatching { json.decodeFromString<List<VacationRange>>(raw) }.getOrNull() }
+                .orEmpty()
+                .toMutableList()
+            val idx = current.indexOfFirst { it.id == range.id }
+            if (idx >= 0) current[idx] = range else current.add(range)
+            current.sortBy { it.startDate }
+            p[Keys.VACATION_RANGES_JSON] = json.encodeToString(current)
+        }
+    }
+
+    suspend fun toggleVacationRange(id: String, enabled: Boolean) {
+        context.freeSlotDataStore.edit { p ->
+            val current = p[Keys.VACATION_RANGES_JSON]
+                ?.takeIf { it.isNotBlank() }
+                ?.let { raw -> runCatching { json.decodeFromString<List<VacationRange>>(raw) }.getOrNull() }
+                .orEmpty()
+                .map { if (it.id == id) it.copy(enabled = enabled) else it }
+            p[Keys.VACATION_RANGES_JSON] = json.encodeToString(current)
+        }
+    }
+
+    suspend fun deleteVacationRange(id: String) {
+        context.freeSlotDataStore.edit { p ->
+            val current = p[Keys.VACATION_RANGES_JSON]
+                ?.takeIf { it.isNotBlank() }
+                ?.let { raw -> runCatching { json.decodeFromString<List<VacationRange>>(raw) }.getOrNull() }
+                .orEmpty()
+                .filterNot { it.id == id }
+            p[Keys.VACATION_RANGES_JSON] = json.encodeToString(current)
         }
     }
 

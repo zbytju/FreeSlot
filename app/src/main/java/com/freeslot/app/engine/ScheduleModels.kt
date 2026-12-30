@@ -72,6 +72,15 @@ data class RawCalendarEvent(
     val selfAttendeeStatus: Int, // 2 = DECLINED
 )
 
+@Serializable
+data class VacationRange(
+    val id: String,
+    val name: String,
+    val startDate: String, // YYYY-MM-DD inclusive
+    val endDate: String,   // YYYY-MM-DD inclusive
+    val enabled: Boolean = true,
+)
+
 data class FilterConfig(
     val ignoreAllDay: Boolean = true,
     val ignoreLongEvents: Boolean = true,
@@ -79,6 +88,9 @@ data class FilterConfig(
     val ignoreFreeEvents: Boolean = true,
     val ignoreDeclined: Boolean = true,
     val ignoredEventIds: Set<Long> = emptySet(),
+    val skipHolidaysForCourses: Boolean = true,
+    val courseCalendarIds: Set<Long> = emptySet(),
+    val holidayDateLabels: Map<String, String> = emptyMap(),
     val activeStartMin: Int = 8 * 60,
     val activeEndMin: Int = 23 * 60,
 )

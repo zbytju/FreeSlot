@@ -2,6 +2,7 @@ package com.freeslot.app
 
 import com.freeslot.app.engine.BindUriParser
 import com.freeslot.app.engine.FilterConfig
+import com.freeslot.app.engine.HolidayCalendarEngine
 import com.freeslot.app.engine.LiveState
 import com.freeslot.app.engine.ManualRuleInput
 import com.freeslot.app.engine.OverrideEffect
@@ -9,6 +10,7 @@ import com.freeslot.app.engine.OverrideRuleInput
 import com.freeslot.app.engine.RawCalendarEvent
 import com.freeslot.app.engine.ScheduleSanitizerEngine
 import com.freeslot.app.engine.SlotStatus
+import com.freeslot.app.engine.VacationRange
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -219,6 +221,74 @@ class FreeSlotEngineTest {
         assertEquals("2026-12-26", payload.blocks[0].date)
         assertEquals("14:00", payload.blocks[0].start)
         assertEquals("15:35", payload.blocks[0].end)
+    }
+
+    @Test
+    fun skipsCourseCalendarOnStatutoryHolidaysAndVacationsWhileKeepingRegularEvents() {
+        val courseCalId = 7L
+        val regularCalId = 1L
+        val events = listOf(
+            // Statutory holiday (2027-01-01 New Year): course should be skipped, regular event kept
+            RawCalendarEvent(1, 201, courseCalId, "课程表", "高等数学", epoch("2027-01-01", 8, 30), epoch("2027-01-01", 10, 5), false, 0, 1),
+            RawCalendarEvent(2, 202, regularCalId, "个人", "元旦聚餐", epoch("2027-01-01", 18, 0), epoch("2027-01-01", 20, 0), false, 0, 1),
+            // Regular teaching day (2027-01-04): course kept
+            RawCalendarEvent(3, 203, courseCalId, "课程表", "线性代数", epoch("2027-01-04", 13, 30), epoch("2027-01-04", 15, 5), false, 0, 1),
+            // Winter vacation day (2027-01-10): course skipped, regular event kept
+            RawCalendarEvent(4, 204, courseCalId, "课程表", "大学物理", epoch("2027-01-10", 9, 0), epoch("2027-01-10", 11, 0), false, 0, 1),
+            RawCalendarEvent(5, 205, regularCalId, "个人", "高铁返乡", epoch("2027-01-10", 14, 0), epoch("2027-01-10", 16, 30), false, 0, 1),
+        )
+        val vacations = listOf(
+            VacationRange("v1", "寒假", "2027-01-09", "2027-02-20", enabled = true),
+        )
+        val holidayMap = HolidayCalendarEngine.resolveHolidayMap(
+            windowStartDate = LocalDate.parse("2026-12-30"),
+            windowDays = 14,
+            includeStatutoryHolidays = true,
+            vacationRanges = vacations,
+        )
+        val cfg = FilterConfig(
+            skipHolidaysForCourses = true,
+            courseCalendarIds = setOf(courseCalId),
+            holidayDateLabels = holidayMap,
+        )
+
+        val payload = ScheduleSanitizerEngine.buildPayload(
+            windowStartDate = LocalDate.parse("2026-12-30"),
+            windowDays = 14,
+            zoneId = zone,
+            calendarEvents = events,
+            manualRules = emptyList(),
+            overrideRules = emptyList(),
+            config = cfg,
+        )
+
+        assertEquals(3, payload.blocks.size)
+        // 2027-01-01 keeps only regular event 18:00-20:00
+        assertEquals("2027-01-01", payload.blocks[0].date)
+        assertEquals("18:00", payload.blocks[0].start)
+        assertEquals("20:00", payload.blocks[0].end)
+        // 2027-01-04 keeps course 13:30-15:05
+        assertEquals("2027-01-04", payload.blocks[1].date)
+        assertEquals("13:30", payload.blocks[1].start)
+        assertEquals("15:05", payload.blocks[1].end)
+        // 2027-01-10 (winter vacation) keeps only regular event 14:00-16:30
+        assertEquals("2027-01-10", payload.blocks[2].date)
+        assertEquals("14:00", payload.blocks[2].start)
+        assertEquals("16:30", payload.blocks[2].end)
+
+        val (skippedCnt, reason) = ScheduleSanitizerEngine.countSkippedHolidayCourseItems(
+            targetDate = LocalDate.parse("2027-01-01"),
+            zoneId = zone,
+            calendarEvents = events,
+            config = cfg,
+        )
+        assertEquals(1, skippedCnt)
+        assertEquals("元旦", reason)
+
+        // Compensatory workdays must not be classified as off-days
+        assertTrue(HolidayCalendarEngine.isSystemHolidayOffTitle("元旦 休"))
+        assertTrue(!HolidayCalendarEngine.isSystemHolidayOffTitle("春节 班"))
+        assertTrue(!HolidayCalendarEngine.isSystemHolidayOffTitle("调休上班"))
     }
 
     @Test

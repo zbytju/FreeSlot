@@ -94,6 +94,39 @@ object ScheduleSanitizerEngine {
             .count()
     }
 
+    fun isSkippedByCourseHoliday(
+        ev: RawCalendarEvent,
+        dateStr: String,
+        config: FilterConfig,
+    ): Boolean {
+        if (!config.skipHolidaysForCourses) return false
+        if (ev.calendarId !in config.courseCalendarIds) return false
+        return dateStr in config.holidayDateLabels
+    }
+
+    /**
+     * Count how many course-calendar segments on targetDate were automatically skipped due to holiday/vacation.
+     */
+    fun countSkippedHolidayCourseItems(
+        targetDate: LocalDate,
+        zoneId: ZoneId,
+        calendarEvents: List<RawCalendarEvent>,
+        config: FilterConfig,
+    ): Pair<Int, String?> {
+        if (!config.skipHolidaysForCourses || config.courseCalendarIds.isEmpty()) return 0 to null
+        val dateStr = targetDate.format(DATE_FMT)
+        val reason = config.holidayDateLabels[dateStr] ?: return 0 to null
+        var count = 0
+        for (ev in calendarEvents) {
+            if (!shouldIncludeCalendarEvent(ev, config)) continue
+            if (ev.calendarId !in config.courseCalendarIds) continue
+            val hits = splitAcrossMidnights(ev.startEpochMs, ev.endEpochMs, zoneId)
+                .count { it.first == dateStr && it.third > it.second }
+            count += hits
+        }
+        return count to reason
+    }
+
     fun buildPayload(
         windowStartDate: LocalDate,
         windowDays: Int,
@@ -121,7 +154,7 @@ object ScheduleSanitizerEngine {
             }
 
             splitAcrossMidnights(ev.startEpochMs, ev.endEpochMs, zoneId).forEach { (dateStr, sMin, eMin) ->
-                if (dateStr in dateSet && eMin > sMin) {
+                if (dateStr in dateSet && eMin > sMin && !isSkippedByCourseHoliday(ev, dateStr, config)) {
                     baseByDate.getOrPut(dateStr) { mutableListOf() }
                         .add(MinuteSegment(sMin, eMin, slotStatus))
                 }
@@ -252,7 +285,7 @@ object ScheduleSanitizerEngine {
             if (!shouldIncludeCalendarEvent(ev, config)) continue
             val isTent = ev.availability == AVAILABILITY_TENTATIVE
             splitAcrossMidnights(ev.startEpochMs, ev.endEpochMs, zoneId)
-                .filter { it.first == dateStr && it.third > it.second }
+                .filter { it.first == dateStr && it.third > it.second && !isSkippedByCourseHoliday(ev, it.first, config) }
                 .forEachIndexed { idx, (_, sMin, eMin) ->
                     out.add(
                         LocalDayItem(
