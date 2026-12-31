@@ -1,7 +1,10 @@
 package com.freeslot.app
 
 import com.freeslot.app.engine.BindUriParser
+import com.freeslot.app.engine.CloudPingDto
 import com.freeslot.app.engine.FilterConfig
+import com.freeslot.app.engine.GuardHeartbeatAction
+import com.freeslot.app.engine.GuardSyncPolicy
 import com.freeslot.app.engine.HolidayCalendarEngine
 import com.freeslot.app.engine.LiveState
 import com.freeslot.app.engine.ManualRuleInput
@@ -300,7 +303,85 @@ class FreeSlotEngineTest {
         assertEquals("fs_abc123", parsed.token)
         assertEquals("https://example.org/schedule/", parsed.pageUrl)
         assertEquals("https://example.org/api/schedule/ping", BindUriParser.derivePingEndpoint(parsed.endpoint))
+        assertEquals("https://example.org/api/schedule/inbox", BindUriParser.deriveInboxEndpoint(parsed.endpoint))
 
         assertNull(BindUriParser.parse("https://not-a-bind-uri.example.org"))
+    }
+
+    @Test
+    fun detectsNearDuplicateCalendarEventsWithoutFalsePositives() {
+        // Same time, slightly different AI-phrased title -> duplicate
+        assertTrue(
+            com.freeslot.app.sync.SystemCalendarReader.isNearDuplicateEvent(
+                "全体班会（见面交流）", 9 * 60, 10 * 60,
+                "全体班会", 9 * 60, 10 * 60,
+            )
+        )
+        // 15-min shifted start, high overlap, similar title -> duplicate
+        assertTrue(
+            com.freeslot.app.sync.SystemCalendarReader.isNearDuplicateEvent(
+                "高等数学期末考试", 9 * 60, 11 * 60,
+                "高数期末考试（A卷）", 9 * 60 + 15, 11 * 60,
+            )
+        )
+        // Same time, completely unrelated title -> NOT duplicate
+        assertTrue(
+            !com.freeslot.app.sync.SystemCalendarReader.isNearDuplicateEvent(
+                "全体班会", 9 * 60, 10 * 60,
+                "牙医复诊", 9 * 60, 10 * 60,
+            )
+        )
+        // Same title, different time slot (morning vs afternoon) -> NOT duplicate
+        assertTrue(
+            !com.freeslot.app.sync.SystemCalendarReader.isNearDuplicateEvent(
+                "项目评审会议", 9 * 60, 10 * 60,
+                "项目评审会议", 14 * 60, 15 * 60,
+            )
+        )
+    }
+
+    @Test
+    fun decidesGuardHeartbeatActionCorrectly() {
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val pingWithPending = json.decodeFromString<CloudPingDto>(
+            """{"ok":true,"service":"freeslot-sync","blockCount":5,"pendingInboxCount":1,"autoConfirmedPendingPhoneCount":0}"""
+        )
+        assertTrue(pingWithPending.hasPendingWork)
+
+        val now = 1_700_000_000_000L
+        val fiveMinAgo = now - 5 * 60_000L
+        val fortyMinAgo = now - 40 * 60_000L
+
+        // Recent base sync + no pending inbox -> NONE
+        val idlePing = CloudPingDto(ok = true, pendingInboxCount = 0, autoConfirmedPendingPhoneCount = 0)
+        assertEquals(
+            GuardHeartbeatAction.NONE,
+            GuardSyncPolicy.decideAction(idlePing, now, fiveMinAgo, syncIntervalMinutes = 30),
+        )
+
+        // Recent base sync + pending inbox -> PULL_INBOX_ONLY
+        assertEquals(
+            GuardHeartbeatAction.PULL_INBOX_ONLY,
+            GuardSyncPolicy.decideAction(pingWithPending, now, fiveMinAgo, syncIntervalMinutes = 30),
+        )
+
+        // Recent base sync + auto_confirmed waiting for phone -> PULL_INBOX_ONLY
+        val autoPing = CloudPingDto(ok = true, pendingInboxCount = 0, autoConfirmedPendingPhoneCount = 2)
+        assertEquals(
+            GuardHeartbeatAction.PULL_INBOX_ONLY,
+            GuardSyncPolicy.decideAction(autoPing, now, fiveMinAgo, syncIntervalMinutes = 30),
+        )
+
+        // Base sync interval elapsed -> FULL_SYNC
+        assertEquals(
+            GuardHeartbeatAction.FULL_SYNC,
+            GuardSyncPolicy.decideAction(idlePing, now, fortyMinAgo, syncIntervalMinutes = 30),
+        )
+
+        // Local calendar changed -> FULL_SYNC immediately
+        assertEquals(
+            GuardHeartbeatAction.FULL_SYNC,
+            GuardSyncPolicy.decideAction(idlePing, now, fiveMinAgo, syncIntervalMinutes = 30, calendarDirty = true),
+        )
     }
 }

@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Schedule
@@ -48,6 +49,8 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -92,6 +95,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.freeslot.app.data.ManualEventEntity
 import com.freeslot.app.data.OverrideRuleEntity
+import com.freeslot.app.engine.CloudInboxItemDto
 import com.freeslot.app.engine.LiveState
 import com.freeslot.app.engine.LocalDayItem
 import com.freeslot.app.engine.LocalSourceType
@@ -108,7 +112,8 @@ import java.util.Locale
 
 private enum class MainTab(val label: String) {
     OVERVIEW("概览"),
-    MANAGE("手动/覆盖"),
+    INBOX("待确认"),
+    MANAGE("手动"),
     CALENDARS("日历源"),
     SYNC("同步"),
 }
@@ -120,7 +125,9 @@ private val DOW_CN = listOf("周一", "周二", "周三", "周四", "周五", "�
 fun FreeSlotAppScreen(
     state: FreeSlotUiState,
     viewModel: FreeSlotViewModel,
+    openInboxSignal: Int = 0,
     onRequestCalendarPermission: () -> Unit,
+    onRequestWriteCalendarPermission: () -> Unit,
     onLaunchQrScanner: () -> Unit,
 ) {
     var activeTab by remember { mutableStateOf(MainTab.OVERVIEW) }
@@ -128,7 +135,15 @@ fun FreeSlotAppScreen(
     var editingManual by remember { mutableStateOf<ManualEventEntity?>(null) }
     var showOverrideDialog by remember { mutableStateOf(false) }
     var showVacationDialog by remember { mutableStateOf(false) }
+    var editingInboxItem by remember { mutableStateOf<CloudInboxItemDto?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(openInboxSignal) {
+        if (openInboxSignal > 0) {
+            activeTab = MainTab.INBOX
+            viewModel.refreshCloudInbox()
+        }
+    }
 
     LaunchedEffect(state.snackMessage) {
         val msg = state.snackMessage
@@ -184,6 +199,25 @@ fun FreeSlotAppScreen(
                     label = { Text(MainTab.OVERVIEW.label) },
                 )
                 NavigationBarItem(
+                    selected = activeTab == MainTab.INBOX,
+                    onClick = {
+                        activeTab = MainTab.INBOX
+                        viewModel.refreshCloudInbox()
+                    },
+                    icon = {
+                        BadgedBox(
+                            badge = {
+                                if (state.pendingInboxCount > 0) {
+                                    Badge { Text("${state.pendingInboxCount}") }
+                                }
+                            },
+                        ) {
+                            Icon(Icons.Rounded.Inbox, contentDescription = null)
+                        }
+                    },
+                    label = { Text(MainTab.INBOX.label) },
+                )
+                NavigationBarItem(
                     selected = activeTab == MainTab.MANAGE,
                     onClick = { activeTab = MainTab.MANAGE },
                     icon = { Icon(Icons.AutoMirrored.Rounded.EventNote, contentDescription = null) },
@@ -221,6 +255,17 @@ fun FreeSlotAppScreen(
                     onSyncNow = { viewModel.triggerSync("概览一键同步") },
                     onGoToSyncTab = { activeTab = MainTab.SYNC },
                     onGoToCalendarsTab = { activeTab = MainTab.CALENDARS },
+                )
+                MainTab.INBOX -> InboxTab(
+                    state = state,
+                    onRefresh = { viewModel.refreshCloudInbox() },
+                    onRequestWritePermission = onRequestWriteCalendarPermission,
+                    onSelectWriteCalendar = { viewModel.selectTargetWriteCalendar(it) },
+                    onAcceptDirect = { viewModel.acceptInboxItem(it) },
+                    onEditThenAccept = { editingInboxItem = it },
+                    onDismissItem = { viewModel.dismissInboxItem(it.id) },
+                    onRevertItem = { viewModel.revertInboxItem(it) },
+                    onGoToSyncTab = { activeTab = MainTab.SYNC },
                 )
                 MainTab.MANAGE -> ManageTab(
                     state = state,
@@ -262,6 +307,8 @@ fun FreeSlotAppScreen(
                     onTestConnection = { ep, tok -> viewModel.testConnection(ep, tok) },
                     onSyncNow = { viewModel.triggerSync("设置页立即同步") },
                     onUpdateAutoSync = { en, iv -> viewModel.updateAutoSync(en, iv) },
+                    onUpdateForegroundGuardian = { en, poll -> viewModel.updateForegroundGuardian(en, poll) },
+                    onUpdateExcludeFromRecents = { viewModel.updateExcludeFromRecents(it) },
                     onRearmSchedule = { viewModel.rearmBackgroundSchedule() },
                     onRefreshKeepAlive = { viewModel.refreshKeepAliveStatus() },
                     onCopyFeedback = { viewModel.showSnack(it) },
@@ -299,6 +346,17 @@ fun FreeSlotAppScreen(
             onSave = { name, start, end ->
                 viewModel.addVacationRange(name, start, end)
                 showVacationDialog = false
+            },
+        )
+    }
+
+    editingInboxItem?.let { target ->
+        EditInboxItemDialog(
+            item = target,
+            onDismiss = { editingInboxItem = null },
+            onConfirm = { title, date, start, end, slotStatus, loc ->
+                viewModel.acceptInboxItem(target, title, date, start, end, slotStatus, loc)
+                editingInboxItem = null
             },
         )
     }
@@ -762,6 +820,276 @@ private fun SanitizedBlockCard(block: SanitizedBlock) {
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                 )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun InboxTab(
+    state: FreeSlotUiState,
+    onRefresh: () -> Unit,
+    onRequestWritePermission: () -> Unit,
+    onSelectWriteCalendar: (Long) -> Unit,
+    onAcceptDirect: (CloudInboxItemDto) -> Unit,
+    onEditThenAccept: (CloudInboxItemDto) -> Unit,
+    onDismissItem: (CloudInboxItemDto) -> Unit,
+    onRevertItem: (CloudInboxItemDto) -> Unit,
+    onGoToSyncTab: () -> Unit,
+) {
+    val pendingItems = remember(state.cloudInboxItems) {
+        state.cloudInboxItems.filter { it.state == "pending" }
+    }
+    val processedItems = remember(state.cloudInboxItems) {
+        state.cloudInboxItems.filter { it.state != "pending" }
+    }
+    val writableCalendars = remember(state.deviceCalendars) {
+        state.deviceCalendars.filter { it.isWritable }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item(key = "inbox_hdr") {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("AI 日程收件箱（私密通道）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                "来自 macOS 伴侣端提炼的待确认活动与已自动生效日程；确认后同时写入手机系统日历与云端闲忙。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = onRefresh,
+                            enabled = !state.isLoadingInbox && state.settings.isBound,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text(if (state.isLoadingInbox) "刷新中…" else "刷新")
+                        }
+                    }
+
+                    if (!state.settings.isBound) {
+                        Button(onClick = onGoToSyncTab, modifier = Modifier.fillMaxWidth()) {
+                            Text("请先绑定同步服务端")
+                        }
+                    } else if (!state.hasCalendarWritePermission) {
+                        Surface(
+                            color = FreeSlotColors.Amber.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "尚未授予「写入日历」权限，确认后将无法直接写入手机系统日历。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = FreeSlotColors.AmberDark,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = onRequestWritePermission) { Text("去授权") }
+                            }
+                        }
+                    } else if (writableCalendars.isNotEmpty()) {
+                        Text("写入目标系统日历", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            writableCalendars.forEach { cal ->
+                                val selected = state.settings.targetWriteCalendarId == cal.id
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { onSelectWriteCalendar(cal.id) },
+                                    label = { Text(cal.displayName) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "inbox_pending_title") {
+            Text(
+                text = "待你决定（${pendingItems.size}）",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+
+        if (pendingItems.isEmpty()) {
+            item(key = "inbox_pending_empty") {
+                EmptyCard("暂无待确认活动", "macOS 伴侣端遇到不确定是否参加的活动通知时，会自动推送到这里等待你确认。")
+            }
+        } else {
+            items(pendingItems, key = { "inb_p_${it.id}" }) { item ->
+                InboxItemCard(
+                    item = item,
+                    isPending = true,
+                    onAcceptDirect = { onAcceptDirect(item) },
+                    onEditThenAccept = { onEditThenAccept(item) },
+                    onDismiss = { onDismissItem(item) },
+                    onRevert = { onRevertItem(item) },
+                )
+            }
+        }
+
+        if (processedItems.isNotEmpty()) {
+            item(key = "inbox_hist_title") {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "已自动生效与近期记录（${processedItems.size}）",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            items(processedItems.take(30), key = { "inb_h_${it.id}" }) { item ->
+                InboxItemCard(
+                    item = item,
+                    isPending = false,
+                    onAcceptDirect = { onAcceptDirect(item) },
+                    onEditThenAccept = { onEditThenAccept(item) },
+                    onDismiss = { onDismissItem(item) },
+                    onRevert = { onRevertItem(item) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun InboxItemCard(
+    item: CloudInboxItemDto,
+    isPending: Boolean,
+    onAcceptDirect: () -> Unit,
+    onEditThenAccept: () -> Unit,
+    onDismiss: () -> Unit,
+    onRevert: () -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val statusText = when (item.state) {
+        "pending" -> "待确认"
+        "auto_confirmed" -> if (item.phoneSynced) "自动生效 · 已入日历" else "自动生效 · 待入日历"
+        "accepted" -> if (item.phoneSynced) "已添加 · 已入日历" else "已添加"
+        "dismissed" -> "已忽略"
+        "reverted" -> "已撤销"
+        else -> item.state
+    }
+    val accent = when (item.state) {
+        "pending" -> FreeSlotColors.Amber
+        "auto_confirmed", "accepted" -> FreeSlotColors.Emerald
+        else -> FreeSlotColors.Slate
+    }
+
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "${item.date}  ${item.start}–${item.end}",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = FreeSlotColors.Indigo,
+                )
+                Surface(shape = RoundedCornerShape(999.dp), color = accent.copy(alpha = 0.14f)) {
+                    Text(
+                        text = statusText,
+                        color = accent,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                    )
+                }
+            }
+
+            Text(item.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+
+            val metaParts = buildList {
+                add(if (item.slotStatus == SlotStatus.TENTATIVE.wireValue) "轻忙" else "忙碌")
+                if (item.location.isNotBlank()) add(item.location)
+                if (item.sourceSender.isNotBlank()) add("来自：${item.sourceSender}")
+            }
+            Text(
+                text = metaParts.joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            if (item.decisionReason.isNotBlank()) {
+                Text(
+                    text = "AI 说明：${item.decisionReason}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            if (item.sourceExcerpt.isNotBlank()) {
+                Text(
+                    text = if (expanded) "原文：${item.sourceExcerpt}" else "原文：${item.sourceExcerpt.take(64)}${if (item.sourceExcerpt.length > 64) "…" else ""}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                    modifier = Modifier.clickable { expanded = !expanded },
+                )
+            }
+
+            if (isPending) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = onAcceptDirect,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    ) {
+                        Text("确认添加")
+                    }
+                    FilledTonalButton(
+                        onClick = onEditThenAccept,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text("编辑")
+                    }
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text("忽略")
+                    }
+                }
+            } else if (item.state == "auto_confirmed" || item.state == "accepted") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(onClick = onRevert) {
+                        Text("撤销（同步删日历与云端）", color = MaterialTheme.colorScheme.error)
+                    }
+                }
             }
         }
     }
@@ -1268,6 +1596,8 @@ private fun SyncTab(
     onTestConnection: (String, String) -> Unit,
     onSyncNow: () -> Unit,
     onUpdateAutoSync: (Boolean, Int) -> Unit,
+    onUpdateForegroundGuardian: (Boolean, Int) -> Unit,
+    onUpdateExcludeFromRecents: (Boolean) -> Unit,
     onRearmSchedule: () -> Unit,
     onRefreshKeepAlive: () -> Unit,
     onCopyFeedback: (String) -> Unit,
@@ -1435,8 +1765,15 @@ private fun SyncTab(
 
         item(key = "sync_keep_alive") {
             val ka = state.keepAliveStatus
-            val ready = ka.allHealthy && s.isBound && s.autoSyncEnabled
+            val guardExpected = s.isBound && s.autoSyncEnabled && s.foregroundGuardianEnabled
+            val guardHealthy = !guardExpected || ka.guardianServiceRunning
+            val ready = ka.allHealthy && guardHealthy && s.isBound && s.autoSyncEnabled
             val badgeColor = if (ready) FreeSlotColors.Emerald else FreeSlotColors.Amber
+            val hbText = if (ka.lastHeartbeatMs > 0L) {
+                SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ka.lastHeartbeatMs))
+            } else {
+                ""
+            }
             Card(
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -1452,11 +1789,11 @@ private fun SyncTab(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Icon(Icons.Rounded.BatteryChargingFull, contentDescription = null, modifier = Modifier.size(19.dp))
-                            Text("后台保活自检", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text("后台防杀与保活自检", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         }
                         Surface(shape = RoundedCornerShape(999.dp), color = badgeColor.copy(alpha = 0.14f)) {
                             Text(
-                                text = if (ready) "已就绪" else "建议优化",
+                                text = if (ready) "守护运行中" else "建议优化",
                                 color = badgeColor,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
@@ -1466,11 +1803,42 @@ private fun SyncTab(
                     }
 
                     Text(
-                        text = "应用平时无常驻后台进程，放行电池优化不会增加待机耗电，仅确保系统日历变动时能按时唤醒同步。",
+                        text = "开启轻量静默前台守护后，进程优先级将提升以防止系统误杀，并绕过系统后台调度延迟，每数分钟仅用百字节心跳检查云端新日程与本地日历变动。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
+                    FilterSwitchRow("常驻防杀守护（静默低耗电 + 收件箱快检）", s.foregroundGuardianEnabled) {
+                        onUpdateForegroundGuardian(it, s.inboxPollMinutes)
+                    }
+                    if (s.foregroundGuardianEnabled) {
+                        Text("云端收件箱快检间隔", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(2, 3, 5, 10).forEach { mins ->
+                                FilterChip(
+                                    selected = s.inboxPollMinutes == mins,
+                                    onClick = { onUpdateForegroundGuardian(true, mins) },
+                                    label = { Text("${mins} 分钟") },
+                                )
+                            }
+                        }
+                    }
+                    FilterSwitchRow("隐藏最近任务卡片（防止误划卡强停）", s.excludeFromRecents) {
+                        onUpdateExcludeFromRecents(it)
+                    }
+
+                    KeepAliveCheckRow(
+                        title = "常驻防杀守护服务",
+                        passed = ka.guardianServiceRunning || !s.foregroundGuardianEnabled,
+                        statusText = when {
+                            !s.isBound -> "待绑定服务端"
+                            !s.autoSyncEnabled -> "自动同步已关闭"
+                            !s.foregroundGuardianEnabled -> "已手动关闭"
+                            ka.guardianServiceRunning && hbText.isNotBlank() -> "运行中 · 上次快检 $hbText"
+                            ka.guardianServiceRunning -> "运行中"
+                            else -> "未启动"
+                        },
+                    )
                     KeepAliveCheckRow(
                         title = "电池优化白名单",
                         passed = ka.batteryOptimizationIgnored,
@@ -1485,12 +1853,12 @@ private fun SyncTab(
                     val schedText = when {
                         !s.isBound -> "待绑定服务端"
                         !s.autoSyncEnabled -> "自动同步已关闭"
-                        ka.calendarObserverActive && ka.periodicWorkActive -> "日历监听 + 定时运行中"
+                        ka.calendarObserverActive && ka.periodicWorkActive -> "日历监听 + 定时兜底"
                         ka.schedulerActive -> "系统队列运行中"
                         else -> "未挂起"
                     }
                     KeepAliveCheckRow(
-                        title = "系统后台调度队列",
+                        title = "系统后台调度兜底",
                         passed = schedOk,
                         statusText = schedText,
                     )
@@ -1532,7 +1900,7 @@ private fun SyncTab(
                         }
                     }
 
-                    if (!ka.backgroundDataAllowed || (!schedOk && s.isBound)) {
+                    if (!ka.backgroundDataAllowed || ((!schedOk || !guardHealthy) && s.isBound)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             if (!ka.backgroundDataAllowed) {
                                 OutlinedButton(
@@ -1542,12 +1910,12 @@ private fun SyncTab(
                                     Text("放行后台流量")
                                 }
                             }
-                            if (!schedOk && s.isBound) {
+                            if ((!schedOk || !guardHealthy) && s.isBound) {
                                 FilledTonalButton(
                                     onClick = onRearmSchedule,
                                     modifier = Modifier.weight(1f),
                                 ) {
-                                    Text("重新挂起调度")
+                                    Text("重新拉起守护")
                                 }
                             }
                         }
@@ -1559,7 +1927,7 @@ private fun SyncTab(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "提示：在系统应用启动管理中开启「允许自启动 + 允许后台活动」更稳",
+                            text = "提示：在系统应用启动管理中改为手动管理并全开「自启动 / 关联启动 / 后台活动」，可避免划卡或待机后被回收",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f),

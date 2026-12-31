@@ -1,6 +1,8 @@
 package com.freeslot.app.sync
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
@@ -15,12 +17,14 @@ data class KeepAliveStatus(
     val backgroundDataAllowed: Boolean = true,
     val periodicWorkActive: Boolean = false,
     val calendarObserverActive: Boolean = false,
+    val guardianServiceRunning: Boolean = false,
+    val lastHeartbeatMs: Long = 0L,
 ) {
     val schedulerActive: Boolean
         get() = periodicWorkActive || calendarObserverActive
 
     val allHealthy: Boolean
-        get() = batteryOptimizationIgnored && backgroundDataAllowed && schedulerActive
+        get() = batteryOptimizationIgnored && backgroundDataAllowed && (guardianServiceRunning || schedulerActive)
 }
 
 object KeepAliveHelper {
@@ -45,7 +49,18 @@ object KeepAliveHelper {
             backgroundDataAllowed = bgDataAllowed,
             periodicWorkActive = periodicActive,
             calendarObserverActive = observerActive,
+            guardianServiceRunning = FreeSlotGuardService.isRunning,
+            lastHeartbeatMs = FreeSlotGuardService.lastHeartbeatMs.value,
         )
+    }
+
+    fun applyExcludeFromRecents(activity: Activity, exclude: Boolean) {
+        val am = activity.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return
+        runCatching {
+            am.appTasks.forEach { task ->
+                task.setExcludeFromRecents(exclude)
+            }
+        }
     }
 
     private fun isUniqueWorkActive(wm: WorkManager, name: String): Boolean {

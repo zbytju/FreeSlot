@@ -27,6 +27,7 @@ data class FreeSlotSettings(
     val calendarsInitialized: Boolean = false,
     val courseCalendarIds: Set<Long> = emptySet(),
     val courseCalendarsInitialized: Boolean = false,
+    val targetWriteCalendarId: Long = -1L,
     val skipHolidaysForCourses: Boolean = true,
     val skipStatutoryHolidays: Boolean = true,
     val vacationRanges: List<VacationRange> = emptyList(),
@@ -40,8 +41,13 @@ data class FreeSlotSettings(
     val ignoreDeclined: Boolean = true,
     val ignoredEventIds: Set<Long> = emptySet(),
     val ignoredEventLabels: Map<Long, String> = emptyMap(),
+    val inboxCalendarEventMap: Map<String, Long> = emptyMap(),
+    val notifiedInboxIds: Set<String> = emptySet(),
     val autoSyncEnabled: Boolean = true,
     val syncIntervalMinutes: Int = 30,
+    val foregroundGuardianEnabled: Boolean = true,
+    val excludeFromRecents: Boolean = false,
+    val inboxPollMinutes: Int = 3,
     val lastSyncedAtMs: Long = 0L,
     val lastSyncedBlockCount: Int = 0,
     val lastSyncError: String = "",
@@ -73,6 +79,7 @@ class FreeSlotPrefs(private val context: Context) {
         val CALENDARS_INIT = booleanPreferencesKey("calendars_initialized")
         val COURSE_CALENDARS = stringSetPreferencesKey("course_calendar_ids")
         val COURSE_CALENDARS_INIT = booleanPreferencesKey("course_calendars_initialized")
+        val TARGET_WRITE_CALENDAR = stringPreferencesKey("target_write_calendar_id")
         val SKIP_HOLIDAYS_COURSES = booleanPreferencesKey("skip_holidays_for_courses")
         val SKIP_STATUTORY_HOLIDAYS = booleanPreferencesKey("skip_statutory_holidays")
         val VACATION_RANGES_JSON = stringPreferencesKey("vacation_ranges_json")
@@ -85,8 +92,13 @@ class FreeSlotPrefs(private val context: Context) {
         val IGNORE_FREE = booleanPreferencesKey("ignore_free_events")
         val IGNORE_DECLINED = booleanPreferencesKey("ignore_declined")
         val IGNORED_EVENTS = stringSetPreferencesKey("ignored_event_entries")
+        val INBOX_EVENT_MAP = stringSetPreferencesKey("inbox_calendar_event_map")
+        val NOTIFIED_INBOX_IDS = stringSetPreferencesKey("notified_inbox_ids")
         val AUTO_SYNC = booleanPreferencesKey("auto_sync_enabled")
         val SYNC_INTERVAL = intPreferencesKey("sync_interval_minutes")
+        val FOREGROUND_GUARDIAN = booleanPreferencesKey("foreground_guardian_enabled")
+        val EXCLUDE_FROM_RECENTS = booleanPreferencesKey("exclude_from_recents")
+        val INBOX_POLL_MINUTES = intPreferencesKey("inbox_poll_minutes")
         val LAST_SYNC_MS = stringPreferencesKey("last_synced_at_ms")
         val LAST_SYNC_BLOCKS = intPreferencesKey("last_synced_block_count")
         val LAST_SYNC_ERR = stringPreferencesKey("last_sync_error")
@@ -96,6 +108,7 @@ class FreeSlotPrefs(private val context: Context) {
 
     val settingsFlow: Flow<FreeSlotSettings> = context.freeSlotDataStore.data.map { p ->
         val parsedIgnored = parseIgnoredEntries(p[Keys.IGNORED_EVENTS].orEmpty())
+        val parsedInboxMap = parseInboxEventMap(p[Keys.INBOX_EVENT_MAP].orEmpty())
         val parsedVacations = p[Keys.VACATION_RANGES_JSON]
             ?.takeIf { it.isNotBlank() }
             ?.let { raw -> runCatching { json.decodeFromString<List<VacationRange>>(raw) }.getOrNull() }
@@ -108,6 +121,7 @@ class FreeSlotPrefs(private val context: Context) {
             calendarsInitialized = p[Keys.CALENDARS_INIT] ?: false,
             courseCalendarIds = p[Keys.COURSE_CALENDARS].orEmpty().mapNotNull { it.toLongOrNull() }.toSet(),
             courseCalendarsInitialized = p[Keys.COURSE_CALENDARS_INIT] ?: false,
+            targetWriteCalendarId = p[Keys.TARGET_WRITE_CALENDAR]?.toLongOrNull() ?: -1L,
             skipHolidaysForCourses = p[Keys.SKIP_HOLIDAYS_COURSES] ?: true,
             skipStatutoryHolidays = p[Keys.SKIP_STATUTORY_HOLIDAYS] ?: true,
             vacationRanges = parsedVacations,
@@ -121,8 +135,13 @@ class FreeSlotPrefs(private val context: Context) {
             ignoreDeclined = p[Keys.IGNORE_DECLINED] ?: true,
             ignoredEventIds = parsedIgnored.keys,
             ignoredEventLabels = parsedIgnored,
+            inboxCalendarEventMap = parsedInboxMap,
+            notifiedInboxIds = p[Keys.NOTIFIED_INBOX_IDS].orEmpty(),
             autoSyncEnabled = p[Keys.AUTO_SYNC] ?: true,
             syncIntervalMinutes = (p[Keys.SYNC_INTERVAL] ?: 30).coerceIn(15, 120),
+            foregroundGuardianEnabled = p[Keys.FOREGROUND_GUARDIAN] ?: true,
+            excludeFromRecents = p[Keys.EXCLUDE_FROM_RECENTS] ?: false,
+            inboxPollMinutes = (p[Keys.INBOX_POLL_MINUTES] ?: 3).coerceIn(2, 15),
             lastSyncedAtMs = p[Keys.LAST_SYNC_MS]?.toLongOrNull() ?: 0L,
             lastSyncedBlockCount = p[Keys.LAST_SYNC_BLOCKS] ?: 0,
             lastSyncError = p[Keys.LAST_SYNC_ERR].orEmpty(),
@@ -143,6 +162,50 @@ class FreeSlotPrefs(private val context: Context) {
             }
         }
         return out
+    }
+
+    private fun parseInboxEventMap(rawSet: Set<String>): Map<String, Long> {
+        val out = linkedMapOf<String, Long>()
+        for (entry in rawSet) {
+            val sep = entry.indexOf('|')
+            if (sep > 0) {
+                val k = entry.substring(0, sep)
+                val v = entry.substring(sep + 1).toLongOrNull() ?: continue
+                out[k] = v
+            }
+        }
+        return out
+    }
+
+    suspend fun setTargetWriteCalendarId(calendarId: Long) {
+        context.freeSlotDataStore.edit { p ->
+            p[Keys.TARGET_WRITE_CALENDAR] = calendarId.toString()
+        }
+    }
+
+    suspend fun saveInboxLocalCalendarEvent(inboxId: String, localEventId: Long) {
+        context.freeSlotDataStore.edit { p ->
+            val current = parseInboxEventMap(p[Keys.INBOX_EVENT_MAP].orEmpty()).toMutableMap()
+            current[inboxId] = localEventId
+            val trimmed = current.entries.toList().takeLast(120)
+            p[Keys.INBOX_EVENT_MAP] = trimmed.map { "${it.key}|${it.value}" }.toSet()
+        }
+    }
+
+    suspend fun removeInboxLocalCalendarEvent(inboxId: String) {
+        context.freeSlotDataStore.edit { p ->
+            val current = parseInboxEventMap(p[Keys.INBOX_EVENT_MAP].orEmpty()).toMutableMap()
+            current.remove(inboxId)
+            p[Keys.INBOX_EVENT_MAP] = current.entries.map { "${it.key}|${it.value}" }.toSet()
+        }
+    }
+
+    suspend fun markInboxNotified(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        context.freeSlotDataStore.edit { p ->
+            val merged = (p[Keys.NOTIFIED_INBOX_IDS].orEmpty() + ids).toList().takeLast(200).toSet()
+            p[Keys.NOTIFIED_INBOX_IDS] = merged
+        }
     }
 
     suspend fun current(): FreeSlotSettings = settingsFlow.first()
@@ -254,6 +317,19 @@ class FreeSlotPrefs(private val context: Context) {
         context.freeSlotDataStore.edit { p ->
             p[Keys.AUTO_SYNC] = enabled
             p[Keys.SYNC_INTERVAL] = intervalMinutes.coerceIn(15, 120)
+        }
+    }
+
+    suspend fun updateForegroundGuardian(enabled: Boolean, inboxPollMinutes: Int) {
+        context.freeSlotDataStore.edit { p ->
+            p[Keys.FOREGROUND_GUARDIAN] = enabled
+            p[Keys.INBOX_POLL_MINUTES] = inboxPollMinutes.coerceIn(2, 15)
+        }
+    }
+
+    suspend fun updateExcludeFromRecents(enabled: Boolean) {
+        context.freeSlotDataStore.edit { p ->
+            p[Keys.EXCLUDE_FROM_RECENTS] = enabled
         }
     }
 

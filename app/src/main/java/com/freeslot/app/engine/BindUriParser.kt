@@ -72,6 +72,15 @@ object BindUriParser {
         }
     }
 
+    fun deriveInboxEndpoint(syncEndpoint: String): String {
+        val clean = syncEndpoint.trim().trimEnd('/')
+        return if (clean.endsWith("/sync")) {
+            clean.removeSuffix("/sync") + "/inbox"
+        } else {
+            "$clean/inbox"
+        }
+    }
+
     fun isValidHttpUrl(url: String): Boolean {
         val lower = url.trim().lowercase()
         return lower.startsWith("https://") || lower.startsWith("http://")

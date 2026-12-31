@@ -53,7 +53,81 @@ data class DeviceCalendar(
     val accountType: String,
     val color: Int,
     val isPrimary: Boolean,
+    val isWritable: Boolean = false,
 )
+
+@Serializable
+data class CloudInboxItemDto(
+    val id: String = "",
+    val dedupHash: String = "",
+    val title: String = "",
+    val date: String = "",
+    val start: String = "",
+    val end: String = "",
+    val slotStatus: String = "busy",
+    val location: String = "",
+    val notes: String = "",
+    val sourceSender: String = "",
+    val sourceExcerpt: String = "",
+    val confidence: Double = 0.7,
+    val decisionReason: String = "",
+    val state: String = "pending", // auto_confirmed | pending | accepted | dismissed | reverted
+    val phoneSynced: Boolean = false,
+    val createdAt: String = "",
+    val updatedAt: String = "",
+)
+
+@Serializable
+data class CloudInboxListDto(
+    val ok: Boolean = false,
+    val updatedAt: String = "",
+    val pendingCount: Int = 0,
+    val autoConfirmedPendingPhoneCount: Int = 0,
+    val items: List<CloudInboxItemDto> = emptyList(),
+)
+
+@Serializable
+data class CloudInboxActionResultDto(
+    val ok: Boolean = false,
+    val item: CloudInboxItemDto? = null,
+    val pendingCount: Int = 0,
+    val autoConfirmedPendingPhoneCount: Int = 0,
+)
+
+@Serializable
+data class CloudPingDto(
+    val ok: Boolean = false,
+    val service: String = "",
+    val updatedAt: String = "",
+    val blockCount: Int = 0,
+    val pendingInboxCount: Int = 0,
+    val autoConfirmedPendingPhoneCount: Int = 0,
+) {
+    val hasPendingWork: Boolean
+        get() = pendingInboxCount > 0 || autoConfirmedPendingPhoneCount > 0
+}
+
+enum class GuardHeartbeatAction {
+    NONE,
+    PULL_INBOX_ONLY,
+    FULL_SYNC,
+}
+
+object GuardSyncPolicy {
+    fun decideAction(
+        ping: CloudPingDto?,
+        nowMs: Long,
+        lastSyncedAtMs: Long,
+        syncIntervalMinutes: Int,
+        calendarDirty: Boolean = false,
+    ): GuardHeartbeatAction {
+        val intervalMs = syncIntervalMinutes.coerceAtLeast(15) * 60_000L
+        val baseDue = calendarDirty || lastSyncedAtMs <= 0L || (nowMs - lastSyncedAtMs) >= intervalMs
+        if (baseDue) return GuardHeartbeatAction.FULL_SYNC
+        if (ping != null && ping.ok && ping.hasPendingWork) return GuardHeartbeatAction.PULL_INBOX_ONLY
+        return GuardHeartbeatAction.NONE
+    }
+}
 
 /**
  * Raw calendar event read from Android CalendarContract.Instances.

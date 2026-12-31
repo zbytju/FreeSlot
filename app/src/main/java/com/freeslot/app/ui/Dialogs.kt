@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.freeslot.app.data.ManualEventEntity
+import com.freeslot.app.engine.CloudInboxItemDto
 import com.freeslot.app.engine.OverrideEffect
 import com.freeslot.app.engine.ScheduleSanitizerEngine
 import com.freeslot.app.engine.SlotStatus
@@ -441,6 +442,134 @@ fun VacationRangeDialog(
                 },
                 enabled = valid,
             ) { Text("保存假期") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+@Composable
+fun EditInboxItemDialog(
+    item: CloudInboxItemDto,
+    onDismiss: () -> Unit,
+    onConfirm: (
+        title: String,
+        date: String,
+        start: String,
+        end: String,
+        slotStatus: SlotStatus,
+        location: String,
+    ) -> Unit,
+) {
+    val context = LocalContext.current
+    val fmt = remember { DateTimeFormatter.ISO_LOCAL_DATE }
+    var title by remember { mutableStateOf(item.title) }
+    var location by remember { mutableStateOf(item.location) }
+    var date by remember {
+        mutableStateOf(
+            runCatching { LocalDate.parse(item.date, fmt) }.getOrDefault(LocalDate.now())
+        )
+    }
+    var startMin by remember { mutableIntStateOf(ScheduleSanitizerEngine.parseMinutes(item.start, 14 * 60)) }
+    var endMin by remember { mutableIntStateOf(ScheduleSanitizerEngine.parseMinutes(item.end, 15 * 60)) }
+    var status by remember {
+        mutableStateOf(
+            if (item.slotStatus == SlotStatus.TENTATIVE.wireValue) SlotStatus.TENTATIVE else SlotStatus.BUSY
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("确认并编辑待添加日程", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("日程标题（写入手机日历，绝不上传至公网）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = location,
+                    onValueChange = { location = it },
+                    label = { Text("地点（可选）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("日期", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    OutlinedButton(onClick = {
+                        DatePickerDialog(
+                            context,
+                            { _, y, m, d -> date = LocalDate.of(y, m + 1, d) },
+                            date.year,
+                            date.monthValue - 1,
+                            date.dayOfMonth,
+                        ).show()
+                    }) {
+                        Text(date.format(fmt))
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = status == SlotStatus.BUSY,
+                        onClick = { status = SlotStatus.BUSY },
+                        label = { Text("忙碌") },
+                    )
+                    FilterChip(
+                        selected = status == SlotStatus.TENTATIVE,
+                        onClick = { status = SlotStatus.TENTATIVE },
+                        label = { Text("轻忙 · 可沟通") },
+                    )
+                }
+                TimeStepperRow(
+                    label = "开始时间",
+                    minutes = startMin,
+                    minBound = 0,
+                    maxBound = 1410,
+                    step = 15,
+                    onChange = {
+                        startMin = it
+                        if (endMin <= startMin) endMin = (startMin + 30).coerceAtMost(1440)
+                    },
+                )
+                TimeStepperRow(
+                    label = "结束时间",
+                    minutes = endMin,
+                    minBound = (startMin + 15).coerceAtMost(1440),
+                    maxBound = 1440,
+                    step = 15,
+                    onChange = { endMin = it },
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onConfirm(
+                        title.trim().ifBlank { item.title },
+                        date.format(fmt),
+                        ScheduleSanitizerEngine.formatMinutes(startMin),
+                        ScheduleSanitizerEngine.formatMinutes(endMin),
+                        status,
+                        location.trim(),
+                    )
+                },
+                enabled = endMin > startMin && title.isNotBlank(),
+            ) {
+                Text("写入日历并同步")
+            }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消") }

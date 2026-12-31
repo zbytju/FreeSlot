@@ -9,4 +9,6 @@ keystore.properties
 *.jks
 *.apk
 website/
+macos/.build/
+macos/dist/
 .DS_Store

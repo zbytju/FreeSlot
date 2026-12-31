@@ -9,6 +9,7 @@ import com.freeslot.app.data.ManualEventEntity
 import com.freeslot.app.data.OverrideRuleEntity
 import com.freeslot.app.data.SyncHistoryEntity
 import com.freeslot.app.engine.BindUriParser
+import com.freeslot.app.engine.CloudInboxItemDto
 import com.freeslot.app.engine.DeviceCalendar
 import com.freeslot.app.engine.LiveState
 import com.freeslot.app.engine.LiveStatusSummary
@@ -20,6 +21,7 @@ import com.freeslot.app.engine.ScheduleSanitizerEngine
 import com.freeslot.app.engine.ScheduleSyncPayload
 import com.freeslot.app.engine.SlotStatus
 import com.freeslot.app.engine.VacationRange
+import com.freeslot.app.sync.FreeSlotGuardService
 import com.freeslot.app.sync.KeepAliveHelper
 import com.freeslot.app.sync.KeepAliveStatus
 import com.freeslot.app.sync.SyncWorkScheduler
@@ -41,6 +43,7 @@ import kotlinx.coroutines.withContext
 data class FreeSlotUiState(
     val settings: FreeSlotSettings = FreeSlotSettings(),
     val hasCalendarPermission: Boolean = false,
+    val hasCalendarWritePermission: Boolean = false,
     val deviceCalendars: List<DeviceCalendar> = emptyList(),
     val selectedDate: LocalDate = LocalDate.now(),
     val showSanitizedPreview: Boolean = false,
@@ -61,8 +64,13 @@ data class FreeSlotUiState(
     val isSyncing: Boolean = false,
     val isTestingConnection: Boolean = false,
     val keepAliveStatus: KeepAliveStatus = KeepAliveStatus(),
+    val cloudInboxItems: List<CloudInboxItemDto> = emptyList(),
+    val isLoadingInbox: Boolean = false,
     val snackMessage: String? = null,
-)
+) {
+    val pendingInboxCount: Int
+        get() = cloudInboxItems.count { it.state == "pending" }
+}
 
 class FreeSlotViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as FreeSlotApplication
@@ -73,6 +81,7 @@ class FreeSlotViewModel(application: Application) : AndroidViewModel(application
     private val _selectedDate = MutableStateFlow(LocalDate.now())
     private val _showSanitized = MutableStateFlow(false)
     private val _hasPerm = MutableStateFlow(app.calendarReader.hasCalendarPermission())
+    private val _hasWritePerm = MutableStateFlow(app.calendarReader.hasCalendarWritePermission())
     private val _calendars = MutableStateFlow<List<DeviceCalendar>>(emptyList())
     private val _liveStatus = MutableStateFlow(
         LiveStatusSummary(LiveState.FREE, "正在读取日程…", "本地脱敏引擎就绪")
@@ -91,6 +100,8 @@ class FreeSlotViewModel(application: Application) : AndroidViewModel(application
     private val _isSyncing = MutableStateFlow(false)
     private val _isTesting = MutableStateFlow(false)
     private val _keepAlive = MutableStateFlow(KeepAliveStatus())
+    private val _cloudInbox = MutableStateFlow<List<CloudInboxItemDto>>(emptyList())
+    private val _isLoadingInbox = MutableStateFlow(false)
     private val _snack = MutableStateFlow<String?>(null)
 
     private var didInitialAutoSync = false
@@ -107,11 +118,11 @@ class FreeSlotViewModel(application: Application) : AndroidViewModel(application
     private val viewFlow = combine(
         _selectedDate,
         _showSanitized,
-        _hasPerm,
+        combine(_hasPerm, _hasWritePerm) { r, w -> r to w },
         _calendars,
         _liveStatus,
-    ) { date, showSan, hasPerm, cals, live ->
-        Penta(date, showSan, hasPerm, cals, live)
+    ) { date, showSan, perms, cals, live ->
+        Penta(date, showSan, perms, cals, live)
     }
 
     private val statusFlow = combine(
@@ -119,7 +130,9 @@ class FreeSlotViewModel(application: Application) : AndroidViewModel(application
         _localDayState,
         _isSyncing,
         _isTesting,
-        combine(_keepAlive, _snack) { k, msg -> k to msg },
+        combine(_keepAlive, _snack, _cloudInbox, _isLoadingInbox) { k, msg, inbox, loading ->
+            Quad(k, msg, inbox, loading)
+        },
     ) { payload, localState, syncing, testing, extra ->
         Penta(payload, localState, syncing, testing, extra)
     }
@@ -129,7 +142,8 @@ class FreeSlotViewModel(application: Application) : AndroidViewModel(application
         val sanBlocks = s.a?.blocks?.filter { it.date == dateStr }.orEmpty()
         FreeSlotUiState(
             settings = b.a,
-            hasCalendarPermission = v.c,
+            hasCalendarPermission = v.c.first,
+            hasCalendarWritePermission = v.c.second,
             deviceCalendars = v.d,
             selectedDate = v.a,
             showSanitizedPreview = v.b,
@@ -145,8 +159,10 @@ class FreeSlotViewModel(application: Application) : AndroidViewModel(application
             syncHistory = b.d,
             isSyncing = s.c,
             isTestingConnection = s.d,
-            keepAliveStatus = s.e.first,
-            snackMessage = s.e.second,
+            keepAliveStatus = s.e.a,
+            cloudInboxItems = s.e.c,
+            isLoadingInbox = s.e.d,
+            snackMessage = s.e.b,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), FreeSlotUiState())
 
@@ -157,7 +173,19 @@ class FreeSlotViewModel(application: Application) : AndroidViewModel(application
                 if (!didInitialAutoSync && settings.isBound && settings.autoSyncEnabled) {
                     didInitialAutoSync = true
                     SyncWorkScheduler.applySchedule(app, true, settings.syncIntervalMinutes, true)
+                    FreeSlotGuardService.syncState(app, settings)
                     triggerSync("打开应用自动同步", silentSuccess = true)
+                    refreshCloudInbox(silentError = true)
+                }
+            }
+        }
+        viewModelScope.launch {
+            combine(
+                FreeSlotGuardService.isRunningFlow,
+                FreeSlotGuardService.lastHeartbeatMs,
+            ) { running, hb -> running to hb }.collect { (running, hb) ->
+                _keepAlive.update {
+                    it.copy(guardianServiceRunning = running, lastHeartbeatMs = hb)
                 }
             }
         }
@@ -166,12 +194,14 @@ class FreeSlotViewModel(application: Application) : AndroidViewModel(application
     fun onPermissionUpdated() {
         val granted = app.calendarReader.hasCalendarPermission()
         _hasPerm.value = granted
+        _hasWritePerm.value = app.calendarReader.hasCalendarWritePermission()
         viewModelScope.launch {
             val updated = repo.ensureDefaultCalendarsIfNeeded()
             refreshCalendars()
             refreshLocalData(updated)
             if (granted && updated.isBound) {
                 triggerSync("授权日历后同步")
+                refreshCloudInbox(silentError = true)
             }
         }
     }
@@ -180,6 +210,7 @@ class FreeSlotViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch(Dispatchers.IO) {
             val granted = app.calendarReader.hasCalendarPermission()
             _hasPerm.value = granted
+            _hasWritePerm.value = app.calendarReader.hasCalendarWritePermission()
             _calendars.value = if (granted) app.calendarReader.listCalendars() else emptyList()
         }
     }
@@ -188,6 +219,7 @@ class FreeSlotViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             val granted = app.calendarReader.hasCalendarPermission()
             _hasPerm.value = granted
+            _hasWritePerm.value = app.calendarReader.hasCalendarWritePermission()
             if (granted) {
                 _calendars.value = withContext(Dispatchers.IO) { app.calendarReader.listCalendars() }
             }
@@ -226,6 +258,43 @@ class FreeSlotViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun ensureGuardianState() {
+        viewModelScope.launch {
+            val cur = prefs.current()
+            FreeSlotGuardService.syncState(app, cur)
+            _keepAlive.value = withContext(Dispatchers.IO) { KeepAliveHelper.inspect(app) }
+        }
+    }
+
+    fun updateForegroundGuardian(enabled: Boolean, inboxPollMinutes: Int) {
+        viewModelScope.launch {
+            prefs.updateForegroundGuardian(enabled, inboxPollMinutes)
+            val cur = prefs.current()
+            FreeSlotGuardService.syncState(app, cur)
+            _keepAlive.value = withContext(Dispatchers.IO) { KeepAliveHelper.inspect(app) }
+            _snack.value = if (enabled) {
+                if (cur.isBound && cur.autoSyncEnabled) {
+                    "已开启后台防杀守护（每 ${inboxPollMinutes} 分钟快检云端收件箱）"
+                } else {
+                    "已保存守护设置，绑定服务端并开启自动同步后自动运行"
+                }
+            } else {
+                "已关闭常驻守护（仅保留系统低耗电队列）"
+            }
+        }
+    }
+
+    fun updateExcludeFromRecents(enabled: Boolean) {
+        viewModelScope.launch {
+            prefs.updateExcludeFromRecents(enabled)
+            _snack.value = if (enabled) {
+                "已开启最近任务隐藏卡片（防止误划卡强停）"
+            } else {
+                "已恢复在最近任务中显示卡片"
+            }
+        }
+    }
+
     fun rearmBackgroundSchedule() {
         viewModelScope.launch {
             val cur = prefs.current()
@@ -236,9 +305,11 @@ class FreeSlotViewModel(application: Application) : AndroidViewModel(application
             if (!cur.autoSyncEnabled) {
                 prefs.updateAutoSync(true, cur.syncIntervalMinutes)
             }
-            SyncWorkScheduler.applySchedule(app, true, cur.syncIntervalMinutes, true)
+            val refreshed = prefs.current()
+            SyncWorkScheduler.applySchedule(app, true, refreshed.syncIntervalMinutes, true)
+            FreeSlotGuardService.syncState(app, refreshed)
             _keepAlive.value = withContext(Dispatchers.IO) { KeepAliveHelper.inspect(app) }
-            _snack.value = "已重新挂起日历变动监听与后台定时同步"
+            _snack.value = "已重新拉起后台守护与系统调度队列"
         }
     }
 
@@ -408,6 +479,7 @@ class FreeSlotViewModel(application: Application) : AndroidViewModel(application
             prefs.updateConnection(endpoint, token, pageUrl)
             val updated = prefs.current()
             SyncWorkScheduler.applySchedule(app, updated.autoSyncEnabled, updated.syncIntervalMinutes, updated.isBound)
+            FreeSlotGuardService.syncState(app, updated)
             if (autoTestAndSync && updated.isBound) {
                 triggerSync("扫码绑定首次同步")
             } else {
@@ -443,6 +515,7 @@ class FreeSlotViewModel(application: Application) : AndroidViewModel(application
             prefs.updateAutoSync(enabled, intervalMinutes)
             val cur = prefs.current()
             SyncWorkScheduler.applySchedule(app, enabled, intervalMinutes, cur.isBound)
+            FreeSlotGuardService.syncState(app, cur)
             _keepAlive.value = withContext(Dispatchers.IO) { KeepAliveHelper.inspect(app) }
             _snack.value = if (enabled) "已开启后台自动同步（每 ${intervalMinutes} 分钟 + 日历变更触发）" else "已关闭后台自动同步"
         }
@@ -581,6 +654,87 @@ class FreeSlotViewModel(application: Application) : AndroidViewModel(application
             val cur = prefs.current()
             if (cur.isBound && cur.autoSyncEnabled) triggerSync("移除覆盖规则")
             else _snack.value = "已移除覆盖规则"
+        }
+    }
+
+    fun selectTargetWriteCalendar(calendarId: Long) {
+        viewModelScope.launch {
+            prefs.setTargetWriteCalendarId(calendarId)
+            _snack.value = "已更新系统日历写入目标"
+        }
+    }
+
+    fun refreshCloudInbox(silentError: Boolean = false) {
+        if (_isLoadingInbox.value) return
+        viewModelScope.launch {
+            val cur = prefs.current()
+            if (!cur.isBound) return@launch
+            _isLoadingInbox.value = true
+            try {
+                val res = repo.fetchAndProcessCloudInbox()
+                res.onSuccess { items ->
+                    _cloudInbox.value = items
+                    refreshLocalData()
+                }.onFailure { err ->
+                    if (!silentError) {
+                        _snack.value = "刷新收件箱失败：${err.message ?: "请检查网络或后端升级"}"
+                    }
+                }
+            } finally {
+                _isLoadingInbox.value = false
+            }
+        }
+    }
+
+    fun acceptInboxItem(
+        item: CloudInboxItemDto,
+        title: String = item.title,
+        date: String = item.date,
+        start: String = item.start,
+        end: String = item.end,
+        slotStatus: SlotStatus = if (item.slotStatus == SlotStatus.TENTATIVE.wireValue) SlotStatus.TENTATIVE else SlotStatus.BUSY,
+        location: String = item.location,
+    ) {
+        viewModelScope.launch {
+            _isLoadingInbox.value = true
+            try {
+                val res = repo.acceptInboxItem(item, title, date, start, end, slotStatus, location)
+                _snack.value = res.message
+                val listRes = repo.fetchAndProcessCloudInbox()
+                listRes.onSuccess { _cloudInbox.value = it }
+                refreshLocalData()
+            } finally {
+                _isLoadingInbox.value = false
+            }
+        }
+    }
+
+    fun dismissInboxItem(itemId: String) {
+        viewModelScope.launch {
+            _isLoadingInbox.value = true
+            try {
+                val res = repo.dismissInboxItem(itemId)
+                _snack.value = res.message
+                val listRes = repo.fetchAndProcessCloudInbox()
+                listRes.onSuccess { _cloudInbox.value = it }
+            } finally {
+                _isLoadingInbox.value = false
+            }
+        }
+    }
+
+    fun revertInboxItem(item: CloudInboxItemDto) {
+        viewModelScope.launch {
+            _isLoadingInbox.value = true
+            try {
+                val res = repo.revertInboxItem(item)
+                _snack.value = res.message
+                val listRes = repo.fetchAndProcessCloudInbox()
+                listRes.onSuccess { _cloudInbox.value = it }
+                refreshLocalData()
+            } finally {
+                _isLoadingInbox.value = false
+            }
         }
     }
 
