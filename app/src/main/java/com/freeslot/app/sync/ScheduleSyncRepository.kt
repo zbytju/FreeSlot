@@ -345,8 +345,35 @@ class ScheduleSyncRepository(
             if (writeCalId != null && sel.isNotEmpty()) sel + writeCalId else sel
         }
         for (it in items) {
+            val wantTentative = it.slotStatus == SlotStatus.TENTATIVE.wireValue
+            // Self-heal already-synced items whose cloud slotStatus was upgraded to BUSY while phone calendar stayed TENTATIVE
+            if ((it.state == "auto_confirmed" || it.state == "accepted") && it.phoneSynced && !wantTentative && it.id.isNotBlank()) {
+                val mappedId = existingEventMap[it.id] ?: calendarReader.findExistingSimilarEventId(
+                    title = it.title,
+                    dateStr = it.date,
+                    startHHMM = it.start,
+                    endHHMM = it.end,
+                    calendarIds = checkCalendarIds,
+                )
+                if (mappedId != null && mappedId > 0L) {
+                    if (calendarReader.updateEventAvailability(mappedId, isTentative = false)) {
+                        wroteAnyAutoConfirmed = true
+                    }
+                }
+                continue
+            }
             if (it.state == "auto_confirmed" && !it.phoneSynced && it.id.isNotBlank()) {
-                if (writeCalId != null && !existingEventMap.containsKey(it.id)) {
+                val mappedEventId = existingEventMap[it.id]
+                if (mappedEventId != null && mappedEventId > 0L) {
+                    if (!wantTentative) {
+                        if (calendarReader.updateEventAvailability(mappedEventId, isTentative = false)) {
+                            wroteAnyAutoConfirmed = true
+                        }
+                    }
+                    postInboxActionRaw(settings, it.id, JSONObject().put("action", "ack_phone_sync"))
+                    continue
+                }
+                if (writeCalId != null) {
                     val existingDupId = calendarReader.findExistingSimilarEventId(
                         title = it.title,
                         dateStr = it.date,
@@ -355,7 +382,13 @@ class ScheduleSyncRepository(
                         calendarIds = checkCalendarIds,
                     )
                     if (existingDupId != null && existingDupId > 0L) {
-                        // Already present in phone's System Calendar -> avoid duplicate insertion, just ack sync!
+                        // Already present in phone's System Calendar -> upgrade availability to BUSY if needed, avoid duplicate insertion!
+                        if (!wantTentative) {
+                            if (calendarReader.updateEventAvailability(existingDupId, isTentative = false)) {
+                                wroteAnyAutoConfirmed = true
+                            }
+                        }
+                        prefs.saveInboxLocalCalendarEvent(it.id, existingDupId)
                         postInboxActionRaw(settings, it.id, JSONObject().put("action", "ack_phone_sync"))
                         if (it.id !in latestNotified) {
                             InboxNotifier.notifyInboxUpdate(

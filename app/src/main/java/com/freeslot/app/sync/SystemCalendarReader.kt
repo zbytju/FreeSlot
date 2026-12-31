@@ -204,6 +204,36 @@ class SystemCalendarReader(private val context: Context) {
         }.getOrNull()
     }
 
+    /**
+     * Idempotently update a local calendar event's availability (BUSY vs TENTATIVE).
+     * Returns true ONLY when the stored availability actually changed (preventing observer loops).
+     */
+    fun updateEventAvailability(eventId: Long, isTentative: Boolean): Boolean {
+        if (!hasCalendarPermission() || !hasCalendarWritePermission() || eventId <= 0L) return false
+        val target = if (isTentative) {
+            CalendarContract.Events.AVAILABILITY_TENTATIVE
+        } else {
+            CalendarContract.Events.AVAILABILITY_BUSY
+        }
+        return runCatching {
+            val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId)
+            val current = context.contentResolver.query(
+                uri,
+                arrayOf(CalendarContract.Events.AVAILABILITY),
+                null,
+                null,
+                null,
+            )?.use { c ->
+                if (c.moveToFirst()) c.getInt(0) else null
+            }
+            if (current == null || current == target) return@runCatching false
+            val values = ContentValues().apply {
+                put(CalendarContract.Events.AVAILABILITY, target)
+            }
+            context.contentResolver.update(uri, values, null, null) > 0
+        }.getOrDefault(false)
+    }
+
     fun deleteEvent(eventId: Long): Boolean {
         if (!hasCalendarWritePermission() || eventId <= 0L) return false
         return runCatching {
